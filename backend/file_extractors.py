@@ -145,7 +145,11 @@ def extract_plain_text_from_file(path: str | Path) -> str:
         return _read_docx(path)
 
     if suffix == ".doc":
-        return _read_docx(_convert_doc_to_docx_with_libreoffice(path))
+        converted_path = _convert_doc_to_docx_with_libreoffice(path)
+        try:
+            return _read_docx(converted_path)
+        finally:
+            shutil.rmtree(converted_path.parent, ignore_errors=True)
 
     if suffix == ".pdf":
         import fitz  # PyMuPDF
@@ -884,67 +888,71 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
 
     # 2. Image menu: Try Ollama/Gemini vision model directly first!
     if suffix in SUPPORTED_IMAGE_EXTS:
-        temp_path = Path(tempfile.mkdtemp(prefix="menu_img_")) / "input.jpg"
-        _compress_image_for_vision(path, temp_path)
-        
-        use_gemini = False
-        use_ollama = False
-        use_heuristics = False
-        
-        gemini_key = api_key or os.getenv("GEMINI_API_KEY")
-        
-        if engine == "gemini":
-            use_gemini = True
-        elif engine == "ollama":
-            use_ollama = True
-        elif engine == "heuristics":
-            use_heuristics = True
-        else: # "auto"
-            if gemini_key:
+        temp_dir = Path(tempfile.mkdtemp(prefix="menu_img_"))
+        temp_path = temp_dir / "input.jpg"
+        try:
+            _compress_image_for_vision(path, temp_path)
+
+            use_gemini = False
+            use_ollama = False
+            use_heuristics = False
+
+            gemini_key = api_key or os.getenv("GEMINI_API_KEY")
+
+            if engine == "gemini":
                 use_gemini = True
-            else:
+            elif engine == "ollama":
                 use_ollama = True
-                
-        if use_gemini:
-            print("Force/Auto Gemini vision model for image extraction...")
-            try:
-                return extract_from_images_with_gemini([temp_path], api_key=gemini_key)
-            except Exception as e:
-                if engine == "gemini":
-                    print(f"Forced Gemini extraction failed (429/quota/network): {e}. Gracefully falling back to local Heuristics OCR...")
-                    use_heuristics = True
-                    gemini_failed_note = f"[IMPORTANT] Forced Gemini extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
+            elif engine == "heuristics":
+                use_heuristics = True
+            else: # "auto"
+                if gemini_key:
+                    use_gemini = True
                 else:
-                    print(f"Gemini Vision failed, trying Ollama: {e}")
                     use_ollama = True
-                
-        if use_ollama:
-            print("Force/Auto Ollama vision model for image extraction...")
-            try:
-                return extract_from_image_with_ollama(temp_path, api_key=gemini_key, bypass_to_gemini=(engine != "ollama"))
-            except Exception as e:
-                if engine == "ollama":
-                    print(f"Forced Ollama extraction failed: {e}. Gracefully falling back to local Heuristics OCR...")
-                    use_heuristics = True
-                    ollama_failed_note = f"[IMPORTANT] Forced Ollama extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
-                else:
-                    print(f"Ollama Vision failed: {e}. Falling back to local RapidOCR + Heuristics...")
-                    use_heuristics = True
-                
-        if use_heuristics:
-            print("Using local RapidOCR + Heuristics for image extraction...")
-            ocr_text = extract_text_from_image_via_ocr(temp_path)
-            extracted = MenuExtraction(currency="INR", items=[], document_notes=["Heuristic extraction failed to find items."])
-            if ocr_text.strip():
-                heur = parse_menu_text_heuristically(ocr_text)
-                if heur and heur.items:
-                    print(f"Processed via local OCR + Heuristics: {len(heur.items)} items.")
-                    extracted = heur
-            if 'gemini_failed_note' in locals():
-                extracted.document_notes.append(gemini_failed_note)
-            if 'ollama_failed_note' in locals():
-                extracted.document_notes.append(ollama_failed_note)
-            return extracted
+
+            if use_gemini:
+                print("Force/Auto Gemini vision model for image extraction...")
+                try:
+                    return extract_from_images_with_gemini([temp_path], api_key=gemini_key)
+                except Exception as e:
+                    if engine == "gemini":
+                        print(f"Forced Gemini extraction failed (429/quota/network): {e}. Gracefully falling back to local Heuristics OCR...")
+                        use_heuristics = True
+                        gemini_failed_note = f"[IMPORTANT] Forced Gemini extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
+                    else:
+                        print(f"Gemini Vision failed, trying Ollama: {e}")
+                        use_ollama = True
+
+            if use_ollama:
+                print("Force/Auto Ollama vision model for image extraction...")
+                try:
+                    return extract_from_image_with_ollama(temp_path, api_key=gemini_key, bypass_to_gemini=(engine != "ollama"))
+                except Exception as e:
+                    if engine == "ollama":
+                        print(f"Forced Ollama extraction failed: {e}. Gracefully falling back to local Heuristics OCR...")
+                        use_heuristics = True
+                        ollama_failed_note = f"[IMPORTANT] Forced Ollama extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
+                    else:
+                        print(f"Ollama Vision failed: {e}. Falling back to local RapidOCR + Heuristics...")
+                        use_heuristics = True
+
+            if use_heuristics:
+                print("Using local RapidOCR + Heuristics for image extraction...")
+                ocr_text = extract_text_from_image_via_ocr(temp_path)
+                extracted = MenuExtraction(currency="INR", items=[], document_notes=["Heuristic extraction failed to find items."])
+                if ocr_text.strip():
+                    heur = parse_menu_text_heuristically(ocr_text)
+                    if heur and heur.items:
+                        print(f"Processed via local OCR + Heuristics: {len(heur.items)} items.")
+                        extracted = heur
+                if 'gemini_failed_note' in locals():
+                    extracted.document_notes.append(gemini_failed_note)
+                if 'ollama_failed_note' in locals():
+                    extracted.document_notes.append(ollama_failed_note)
+                return extracted
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
     # 3. PDF: use embedded text when available; scanned PDF fallback goes page-by-page.
     if suffix == ".pdf":
@@ -1015,50 +1023,54 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
         else:
             # Scanned PDF: page-by-page vision
             image_paths = _pdf_pages_to_images(path, max_pages=10)
-            if use_gemini:
-                try:
-                    print("Using Gemini for scanned PDF vision extraction...")
-                    return extract_from_images_with_gemini(image_paths, api_key=gemini_key)
-                except Exception as e:
-                    if engine == "gemini":
-                        print(f"Forced Gemini scanned PDF extraction failed: {e}. Gracefully falling back to local OCR + Heuristics...")
-                        use_heuristics = True
-                        gemini_failed_note = f"[IMPORTANT] Forced Gemini extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
-                    else:
-                        print(f"Gemini scanned PDF vision failed: {e}. Trying Ollama...")
-                        use_ollama = True
-            if use_ollama:
-                try:
-                    print("Using Ollama for scanned PDF vision extraction...")
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(image_paths), 3)) as executor:
-                        extractions = list(executor.map(
-                            lambda img_path: extract_from_image_with_ollama(img_path, api_key=gemini_key, bypass_to_gemini=(engine != "ollama")),
-                            image_paths[:3]
-                        ))
-                    return merge_extractions(extractions)
-                except Exception as e:
-                    if engine == "ollama":
-                        print(f"Forced Ollama scanned PDF extraction failed: {e}. Gracefully falling back to local OCR + Heuristics...")
-                        use_heuristics = True
-                        ollama_failed_note = f"[IMPORTANT] Forced Ollama extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
-                    else:
-                        print(f"Ollama scanned PDF vision failed: {e}. Falling back to Local OCR...")
-                        use_heuristics = True
-            if use_heuristics:
-                print("Using local OCR + Heuristics for scanned PDF...")
-                extracted = MenuExtraction(currency="INR", items=[], document_notes=["Local OCR + Heuristics failed to extract menu items from scanned PDF."])
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(image_paths), 4)) as executor:
-                    ocr_texts = list(executor.map(extract_text_from_image_via_ocr, image_paths))
-                combined_text = "\n".join(ocr_texts)
-                if combined_text.strip():
-                    heur = parse_menu_text_heuristically(combined_text)
-                    if heur and heur.items:
-                        extracted = heur
-                if 'gemini_failed_note' in locals():
-                    extracted.document_notes.append(gemini_failed_note)
-                if 'ollama_failed_note' in locals():
-                    extracted.document_notes.append(ollama_failed_note)
-                return extracted
+            try:
+                if use_gemini:
+                    try:
+                        print("Using Gemini for scanned PDF vision extraction...")
+                        return extract_from_images_with_gemini(image_paths, api_key=gemini_key)
+                    except Exception as e:
+                        if engine == "gemini":
+                            print(f"Forced Gemini scanned PDF extraction failed: {e}. Gracefully falling back to local OCR + Heuristics...")
+                            use_heuristics = True
+                            gemini_failed_note = f"[IMPORTANT] Forced Gemini extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
+                        else:
+                            print(f"Gemini scanned PDF vision failed: {e}. Trying Ollama...")
+                            use_ollama = True
+                if use_ollama:
+                    try:
+                        print("Using Ollama for scanned PDF vision extraction...")
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(image_paths), 3)) as executor:
+                            extractions = list(executor.map(
+                                lambda img_path: extract_from_image_with_ollama(img_path, api_key=gemini_key, bypass_to_gemini=(engine != "ollama")),
+                                image_paths[:3]
+                            ))
+                        return merge_extractions(extractions)
+                    except Exception as e:
+                        if engine == "ollama":
+                            print(f"Forced Ollama scanned PDF extraction failed: {e}. Gracefully falling back to local OCR + Heuristics...")
+                            use_heuristics = True
+                            ollama_failed_note = f"[IMPORTANT] Forced Ollama extraction failed: {e}. Automatically fell back to local OCR + Heuristics."
+                        else:
+                            print(f"Ollama scanned PDF vision failed: {e}. Falling back to Local OCR...")
+                            use_heuristics = True
+                if use_heuristics:
+                    print("Using local OCR + Heuristics for scanned PDF...")
+                    extracted = MenuExtraction(currency="INR", items=[], document_notes=["Local OCR + Heuristics failed to extract menu items from scanned PDF."])
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(image_paths), 4)) as executor:
+                        ocr_texts = list(executor.map(extract_text_from_image_via_ocr, image_paths))
+                    combined_text = "\n".join(ocr_texts)
+                    if combined_text.strip():
+                        heur = parse_menu_text_heuristically(combined_text)
+                        if heur and heur.items:
+                            extracted = heur
+                    if 'gemini_failed_note' in locals():
+                        extracted.document_notes.append(gemini_failed_note)
+                    if 'ollama_failed_note' in locals():
+                        extracted.document_notes.append(ollama_failed_note)
+                    return extracted
+            finally:
+                if image_paths:
+                    shutil.rmtree(image_paths[0].parent, ignore_errors=True)
 
     # 4. Word/Text: convert to clean text and send chunked to AI text model.
     text = extract_plain_text_from_file(path)
@@ -1188,22 +1200,31 @@ def apply_learned_corrections_to_extraction(extraction: MenuExtraction) -> MenuE
 
 def _ground_text_extraction(extraction: MenuExtraction, source_text: str) -> MenuExtraction:
     """Drop model rows that have no usable evidence in a text-backed upload."""
+    if not extraction.items or not source_text.strip():
+        return extraction
+
     source_lower = source_text.lower()
-    source_words = set(re.findall(r"[a-z0-9]{3,}", source_lower))
+    # Support Unicode letters/digits so non-Latin menus (Hindi, Arabic, etc.) ground cleanly.
+    token_pattern = re.compile(r"[^\W_]{2,}", re.UNICODE)
+    source_words = set(token_pattern.findall(source_lower))
     grounded_items = []
     rejected = 0
 
     for item in extraction.items:
-        name_words = set(re.findall(r"[a-z0-9]{3,}", item.product_name.lower()))
+        name_words = set(token_pattern.findall(item.product_name.lower()))
         name_overlap = len(name_words & source_words)
-        source_overlap = len(set(re.findall(r"[a-z0-9]{3,}", item.source_text.lower())) & source_words)
+        source_words_item = set(token_pattern.findall(item.source_text.lower()))
+        source_overlap = len(source_words_item & source_words)
         prices = [v.price for v in item.variations if v.price is not None]
         prices_visible = bool(prices) and all(
             re.search(rf"(?<!\d){re.escape(str(price).rstrip('0').rstrip('.'))}(?!\d)", source_lower)
             for price in prices
         )
 
-        if item.source_text.strip() and source_overlap >= 2 and (name_overlap >= 1 or prices_visible):
+        min_overlap = 1 if len(source_words_item) <= 1 else 2
+        if (item.source_text.strip() and source_overlap >= min_overlap and (name_overlap >= 1 or prices_visible)) or (
+            name_overlap >= 1 and prices_visible
+        ):
             grounded_items.append(item)
         else:
             rejected += 1
@@ -1222,12 +1243,10 @@ def extract_menu_from_file(path: str | Path, engine: str = "auto", api_key: Opti
     suffix = path.suffix.lower()
     if suffix in {".txt", ".csv", ".docx", ".doc", ".pdf"}:
         source_text = extract_plain_text_from_file(path)
-        if source_text.strip():
-            extraction = _ground_text_extraction(extraction, source_text)
-    elif suffix in SUPPORTED_IMAGE_EXTS:
-        ocr_text = extract_text_from_image_via_ocr(path)
-        if ocr_text.strip():
-            extraction = _ground_text_extraction(extraction, ocr_text)
+        # Only ground text-backed files (skip scanned PDFs where embedded text is empty/minimal).
+        if suffix != ".pdf" or len(source_text.strip()) > 300:
+            if source_text.strip():
+                extraction = _ground_text_extraction(extraction, source_text)
     return apply_learned_corrections_to_extraction(extraction)
 
 

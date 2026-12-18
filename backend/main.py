@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import re
+import secrets
 import shutil
+import socket
 import uuid
 import json
 import os
@@ -10,8 +14,10 @@ import datetime
 import base64
 import hmac
 import hashlib
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, UploadFile, Query, Body, Header, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -31,14 +37,14 @@ from bulk_writer import write_bulk_upload_excel
 from file_extractors import extract_menu_from_file, SUPPORTED_IMAGE_EXTS
 from database import (
     init_db, create_draft, add_draft_item, get_draft, 
-    get_all_drafts, update_draft_item, get_audit_logs, log_audit, delete_draft,
+    get_all_drafts, update_draft_item, delete_draft_item, get_audit_logs, log_audit, delete_draft,
     save_learned_correction, execute_query,
     create_pos_company, get_pos_company_by_api_key, get_all_pos_companies,
     delete_pos_company, update_pos_company
 )
 from validation import validate_menu, load_validation_lists
 from exporter import export_approved_menu, generate_review_report, export_pos_menu
-from ollama_client import OLLAMA_BASE_URL, TEXT_MODEL, REQUEST_TIMEOUT_SECONDS
+from ollama_client import OLLAMA_BASE_URL, TEXT_MODEL, REQUEST_TIMEOUT_SECONDS, GEMINI_MODEL, _post_to_gemini
 import requests
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -56,14 +62,27 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
 FRONTEND_DIR.mkdir(exist_ok=True)
 
-app = FastAPI(title="Menu Ninja Menu Agent by Naman Kshetri", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Menu Ninja Menu Agent by Naman Kshetri", version="1.0.0", lifespan=lifespan)
+
+ALLOWED_ORIGINS = {
+    o.strip()
+    for o in os.getenv("ALLOWED_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000").split(",")
+    if o.strip()
+}
 
 @app.middleware("http")
 async def dynamic_cors_credentials_middleware(request: Request, call_next):
     origin = request.headers.get("origin")
-    
+    origin_allowed = bool(origin and origin in ALLOWED_ORIGINS)
+
     # Handle preflight (OPTIONS) requests
-    if request.method == "OPTIONS" and origin:
+    if request.method == "OPTIONS" and origin_allowed:
         response = Response(status_code=204)
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Access-Control-Allow-Credentials"] = "true"
@@ -72,10 +91,10 @@ async def dynamic_cors_credentials_middleware(request: Request, call_next):
             "Access-Control-Request-Headers", "Content-Type, Authorization, Cookie"
         )
         return response
-        
+
     response = await call_next(request)
-    
-    if origin:
+
+    if origin_allowed:
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Access-Control-Allow-Credentials"] = "true"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
@@ -93,15 +112,9 @@ async def global_exception_handler(request, exc):
         status_code=500,
         content={
             "error": "Internal Server Error",
-            "message": error_msg,
-            "traceback": traceback.format_exc().splitlines()
+            "message": "An unexpected server error occurred."
         }
     )
-
-@app.on_event("startup")
-def startup_event():
-    # Initialize SQLite database schema
-    init_db()
 
 
 # Helper cryptography functions
@@ -109,8 +122,11 @@ import time
 from fastapi.security import APIKeyCookie
 from fastapi import Security, Depends, HTTPException, Header
 
-SECRET_KEY = os.getenv("AUTH_SECRET_KEY", "super-secret-ninja-key-12345")
+SECRET_KEY = os.getenv("AUTH_SECRET_KEY") or secrets.token_hex(32)
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+ENABLE_AUTH = os.getenv("ENABLE_AUTH", "false").strip().lower() in ("1", "true", "yes")
+SUPER_ADMIN_EMAIL = os.getenv("SUPER_ADMIN_EMAIL", "admin@menuninja.local").strip().lower()
+SUPER_ADMIN_PASSWORD = os.getenv("SUPER_ADMIN_PASSWORD", "")
 
 session_cookie = APIKeyCookie(name="session_token", auto_error=False)
 
@@ -141,7 +157,35 @@ def get_current_user(
     authorization: Optional[str] = Header(None),
     x_session_token: Optional[str] = Header(None, alias="X-Session-Token")
 ):
-    return {"email": "local@admin", "role": "super_admin", "is_allowed": True}
+    if not ENABLE_AUTH:
+        return {"email": "local@admin", "role": "super_admin", "is_allowed": True}
+
+    token = token_cookie
+    if not token and authorization and authorization.startswith("Bearer "):
+        token = authorization.split(" ", 1)[1]
+    if not token and x_session_token:
+        token = x_session_token
+
+    if token:
+        token = token.strip('"').strip("'")
+
+    if not token:
+        raise HTTPException(status_code=401, detail="Authentication session cookie or token required.")
+
+    payload = verify_token(token)
+    if not payload or "email" not in payload:
+        raise HTTPException(status_code=401, detail="Session expired or invalid token")
+
+    email = payload["email"].strip().lower()
+    if email == SUPER_ADMIN_EMAIL:
+        return {"email": SUPER_ADMIN_EMAIL, "role": "super_admin", "is_allowed": True}
+
+    from database import get_user_by_email
+    user = get_user_by_email(email)
+    if not user or not user["is_allowed"]:
+        raise HTTPException(status_code=403, detail="User account deactivated or access revoked")
+
+    return user
 
 def get_super_admin(current_user=Depends(get_current_user)):
     if current_user["role"] != "super_admin":
@@ -160,19 +204,20 @@ def require_draft_access(draft, user):
 @app.get("/api/auth/config")
 def get_auth_config():
     return {
-        "google_client_id": GOOGLE_CLIENT_ID
+        "google_client_id": GOOGLE_CLIENT_ID,
+        "auth_enabled": ENABLE_AUTH,
     }
 
 @app.post("/api/auth/login")
-def login(payload: Dict[str, Any] = Body(...)):
+def login(request: Request, payload: Dict[str, Any] = Body(...)):
     email = payload.get("email", "").strip().lower()
     password = payload.get("password", "")
     
     if not email or not password:
         return JSONResponse(status_code=400, content={"error": "Email and password are required"})
         
-    if email == "namankshetri2@gmail.com" and password == "2011@Naman":
-        user_info = {"email": "namankshetri2@gmail.com", "role": "super_admin"}
+    if SUPER_ADMIN_PASSWORD and email == SUPER_ADMIN_EMAIL and hmac.compare_digest(password, SUPER_ADMIN_PASSWORD):
+        user_info = {"email": SUPER_ADMIN_EMAIL, "role": "super_admin"}
     else:
         from database import get_user_by_email, verify_password
         user = get_user_by_email(email)
@@ -190,20 +235,21 @@ def login(payload: Dict[str, Any] = Body(...)):
         "exp": time.time() + 86400 * 7
     }
     token = sign_token(token_payload)
-    
+    is_https = bool(IS_VERCEL or request.url.scheme == "https")
+
     response = JSONResponse(content={"status": "success", "user": user_info, "token": token})
     response.set_cookie(
         key="session_token",
         value=token,
         httponly=True,
         max_age=86400 * 7,
-        samesite="none",
-        secure=True
+        samesite="none" if is_https else "lax",
+        secure=is_https
     )
     return response
 
 @app.post("/api/auth/google")
-def google_auth(payload: Dict[str, Any] = Body(...)):
+def google_auth(request: Request, payload: Dict[str, Any] = Body(...)):
     credential = payload.get("credential")
     if not credential:
         return JSONResponse(status_code=400, content={"error": "Missing Google credential token"})
@@ -220,13 +266,13 @@ def google_auth(payload: Dict[str, Any] = Body(...)):
         if str(email_verified).lower() not in ("true", "1"):
             return JSONResponse(status_code=401, content={"error": "Google email not verified"})
             
-        if email == "namankshetri2@gmail.com":
-            user_info = {"email": "namankshetri2@gmail.com", "role": "super_admin"}
+        if email == SUPER_ADMIN_EMAIL:
+            user_info = {"email": SUPER_ADMIN_EMAIL, "role": "super_admin"}
         else:
             from database import get_user_by_email
             user = get_user_by_email(email)
             if not user:
-                return JSONResponse(status_code=403, content={"error": f"Access denied. '{email}' is not white-listed. Please contact namankshetri2@gmail.com"})
+                return JSONResponse(status_code=403, content={"error": f"Access denied. '{email}' is not white-listed."})
             if not user["is_allowed"]:
                 return JSONResponse(status_code=403, content={"error": "Access deactivated by Administrator"})
             user_info = {"email": user["email"], "role": user["role"]}
@@ -237,15 +283,16 @@ def google_auth(payload: Dict[str, Any] = Body(...)):
             "exp": time.time() + 86400 * 7
         }
         token = sign_token(token_payload)
-        
+        is_https = bool(IS_VERCEL or request.url.scheme == "https")
+
         response = JSONResponse(content={"status": "success", "user": user_info, "token": token})
         response.set_cookie(
             key="session_token",
             value=token,
             httponly=True,
             max_age=86400 * 7,
-            samesite="none",
-            secure=True
+            samesite="none" if is_https else "lax",
+            secure=is_https
         )
         return response
         
@@ -253,9 +300,10 @@ def google_auth(payload: Dict[str, Any] = Body(...)):
         return JSONResponse(status_code=500, content={"error": f"Error authenticating with Google: {str(e)}"})
 
 @app.post("/api/auth/logout")
-def logout():
+def logout(request: Request):
+    is_https = bool(IS_VERCEL or request.url.scheme == "https")
     response = JSONResponse(content={"status": "success"})
-    response.delete_cookie("session_token", samesite="none", secure=True)
+    response.delete_cookie("session_token", samesite="none" if is_https else "lax", secure=is_https)
     return response
 
 @app.get("/api/auth/me")
@@ -288,7 +336,7 @@ def add_new_user(payload: Dict[str, Any] = Body(...), admin=Depends(get_super_ad
 @app.post("/api/users/{email}/toggle")
 def toggle_user_permission(email: str, payload: Dict[str, Any] = Body(...), admin=Depends(get_super_admin)):
     is_allowed = payload.get("is_allowed", True)
-    if email.lower() == "namankshetri2@gmail.com":
+    if email.lower() == SUPER_ADMIN_EMAIL:
         return JSONResponse(status_code=400, content={"error": "Cannot deactivate the super admin"})
         
     from database import update_user_allowed
@@ -297,7 +345,7 @@ def toggle_user_permission(email: str, payload: Dict[str, Any] = Body(...), admi
 
 @app.delete("/api/users/{email}")
 def delete_user_account(email: str, admin=Depends(get_super_admin)):
-    if email.lower() == "namankshetri2@gmail.com":
+    if email.lower() == SUPER_ADMIN_EMAIL:
         return JSONResponse(status_code=400, content={"error": "Cannot delete the super admin"})
         
     from database import delete_user
@@ -314,7 +362,8 @@ async def extract_menu(
     extraction_engine: str = Form("auto")
 ):
     run_id = uuid.uuid4().hex[:10]
-    input_path = UPLOAD_DIR / f"{run_id}_{menu_file.filename}"
+    safe_menu_name = Path(menu_file.filename or "menu").name
+    input_path = UPLOAD_DIR / f"{run_id}_{safe_menu_name}"
     with input_path.open("wb") as f:
         shutil.copyfileobj(menu_file.file, f)
 
@@ -331,7 +380,8 @@ async def extract_menu(
                 status_code=400,
                 content={"error": "Please upload template_file or set default_template=true."},
             )
-        template_path = UPLOAD_DIR / f"{run_id}_{template_file.filename}"
+        safe_tpl_name = Path(template_file.filename or "template.xlsx").name
+        template_path = UPLOAD_DIR / f"{run_id}_{safe_tpl_name}"
         with template_path.open("wb") as f:
             shutil.copyfileobj(template_file.file, f)
 
@@ -353,12 +403,57 @@ async def extract_menu(
         }
     except Exception as exc:
         return JSONResponse(status_code=500, content={"status": "error", "error": str(exc)})
+    finally:
+        for p in [input_path] + ([] if default_template else [template_path]):
+            if p.exists():
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
 
 # ----------------- DRAFT / REVIEW FLOW PRODUCTION API -----------------
 
 @app.get("/api/drafts")
 def list_drafts(user=Depends(get_current_user)):
     return get_all_drafts(user_email=user["email"], user_role=user["role"])
+
+def _resolve_template_path(draft: Dict[str, Any]) -> Path:
+    custom_path = (draft.get("defaults") or {}).get("templatePath")
+    if custom_path:
+        candidate = Path(custom_path)
+        if candidate.exists():
+            return candidate
+    return DEFAULT_TEMPLATE
+
+
+def _validate_webhook_url(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Webhook URL must be a valid http or https URL.")
+    if os.getenv("ALLOW_PRIVATE_WEBHOOKS", "false").lower() in ("1", "true", "yes"):
+        return url
+    host = parsed.hostname.lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise ValueError("Webhook URL cannot target localhost or local addresses.")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            raise ValueError("Webhook URL cannot target private or loopback IP addresses.")
+    except ValueError as err:
+        if "cannot target" in str(err):
+            raise
+        # Hostname rather than IP literal: resolve DNS and check returned IPs
+        try:
+            for info in socket.getaddrinfo(host, None):
+                resolved_ip = ipaddress.ip_address(info[4][0])
+                if resolved_ip.is_private or resolved_ip.is_loopback or resolved_ip.is_link_local or resolved_ip.is_reserved:
+                    raise ValueError("Webhook URL resolves to a private or loopback IP address.")
+        except socket.gaierror:
+            pass
+    return url
+
 
 @app.get("/api/drafts/{draft_id}")
 def get_draft_details(draft_id: str, user=Depends(get_current_user)):
@@ -370,7 +465,7 @@ def get_draft_details(draft_id: str, user=Depends(get_current_user)):
     
     # Run dynamic validation engine on read to ensure they are calculated fresh
     items = draft.get("items", [])
-    validated = validate_menu(items, DEFAULT_TEMPLATE)
+    validated = validate_menu(items, _resolve_template_path(draft))
     draft["items"] = validated
     return draft
 
@@ -410,7 +505,8 @@ async def execute_extraction_pipeline(
                 status_code=400,
                 content={"error": "Please provide template_file or select default_template=true."}
             )
-        template_path = UPLOAD_DIR / f"{run_id}_{template_file.filename}"
+        safe_tpl_name = Path(template_file.filename or "template.xlsx").name
+        template_path = UPLOAD_DIR / f"{run_id}_{safe_tpl_name}"
         with template_path.open("wb") as f:
             shutil.copyfileobj(template_file.file, f)
 
@@ -422,7 +518,8 @@ async def execute_extraction_pipeline(
     # Save all uploaded files to disk first
     saved_paths = []
     for menu_file in menu_files:
-        file_path = UPLOAD_DIR / f"{run_id}_{menu_file.filename}"
+        safe_menu_name = Path(menu_file.filename or "menu").name
+        file_path = UPLOAD_DIR / f"{run_id}_{safe_menu_name}"
         with file_path.open("wb") as f:
             shutil.copyfileobj(menu_file.file, f)
             
@@ -456,6 +553,7 @@ async def execute_extraction_pipeline(
 
     if use_gemini_batch:
         print(f"Batching {len(saved_paths)} uploaded images together for unified Gemini extraction...")
+        temp_dir = None
         try:
             import time
             import tempfile
@@ -532,6 +630,9 @@ async def execute_extraction_pipeline(
         except Exception as err:
             print(f"Gemini batch extraction failed: {err}. Falling back to sequential extraction...")
             use_gemini_batch = False
+        finally:
+            if temp_dir and temp_dir.exists():
+                shutil.rmtree(temp_dir, ignore_errors=True)
 
     if not use_gemini_batch:
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -655,14 +756,15 @@ async def execute_extraction_pipeline(
             
     all_extracted_items = deduped_items
             
+    # Save template path to metadata before persisting draft
+    if not default_template:
+        defaults_dict["templatePath"] = str(template_path)
+
     # Save draft inside database with ownership tracking
     from database import get_db_connection
     conn = get_db_connection()
     try:
         draft_id = create_draft(business_name, defaults_dict, saved_files, created_by=created_by, pos_company_id=pos_company_id, conn=conn)
-        
-        # Save template path to metadata
-        defaults_dict["templatePath"] = str(template_path)
         
         # Insert items
         for item in all_extracted_items:
@@ -692,13 +794,11 @@ async def execute_extraction_pipeline(
         conn.close()
         
     if direct_approve:
-        import re
         safe_business_name = re.sub(r'[\\/*?:"<>| ]', "_", business_name)
         
         output_format = "shopverse"
         webhook_url = None
         if pos_company_id:
-            from database import execute_query
             rows = execute_query("SELECT company_name, output_format, webhook_url FROM pos_companies WHERE id = ?", (pos_company_id,))
             if rows:
                 company_name, output_format, webhook_url = rows[0]
@@ -735,7 +835,6 @@ async def execute_extraction_pipeline(
         log_audit(draft_id, "EXPORT_MENU", f"Menu approved and output file generated in format '{output_format}': {output_filename}", user="System Direct Approver")
         
         # Read the file to Base64 to return
-        import base64
         file_b64 = ""
         report_json_b64 = ""
         report_txt_b64 = ""
@@ -775,8 +874,11 @@ async def execute_extraction_pipeline(
             import threading
             threading.Thread(target=trigger_webhook_task, args=(webhook_url, payload), daemon=True).start()
 
-        # Delete local copy of output files
-        for p in [output_path, report_json_path, report_txt_path]:
+        # Delete local copy of output files (and temporary custom template if direct approved)
+        cleanup_paths = [output_path, report_json_path, report_txt_path]
+        if not default_template:
+            cleanup_paths.append(template_path)
+        for p in cleanup_paths:
             if p.exists():
                 try:
                     os.remove(p)
@@ -856,13 +958,17 @@ def list_pos_companies(admin=Depends(get_super_admin)):
 def register_pos_company(payload: Dict[str, Any] = Body(...), admin=Depends(get_super_admin)):
     company_name = payload.get("company_name", "").strip()
     output_format = payload.get("output_format", "shopverse").strip().lower()
-    webhook_url = payload.get("webhook_url", "").strip() or None
-    api_key = payload.get("api_key", "").strip() or None
+    webhook_url = (payload.get("webhook_url") or "").strip() or None
+    api_key = (payload.get("api_key") or "").strip() or None
     
     if not company_name:
         return JSONResponse(status_code=400, content={"error": "company_name is required"})
     if output_format not in ["shopverse", "petpooja", "urbanpiper", "slickpos", "json"]:
         return JSONResponse(status_code=400, content={"error": "Unsupported output_format"})
+    try:
+        webhook_url = _validate_webhook_url(webhook_url)
+    except ValueError as err:
+        return JSONResponse(status_code=400, content={"error": str(err)})
         
     try:
         new_company = create_pos_company(company_name, output_format, webhook_url, api_key)
@@ -873,6 +979,11 @@ def register_pos_company(payload: Dict[str, Any] = Body(...), admin=Depends(get_
 
 @app.put("/api/admin/pos-companies/{company_id}")
 def update_pos_company_details(company_id: str, payload: Dict[str, Any] = Body(...), admin=Depends(get_super_admin)):
+    if "webhook_url" in payload:
+        try:
+            payload["webhook_url"] = _validate_webhook_url((payload.get("webhook_url") or "").strip() or None)
+        except ValueError as err:
+            return JSONResponse(status_code=400, content={"error": str(err)})
     try:
         update_pos_company(company_id, payload)
         return {"status": "success", "message": "POS company updated successfully"}
@@ -1039,19 +1150,38 @@ def update_draft(draft_id: str, data: Dict[str, Any] = Body(...), user=Depends(g
                       (json.dumps(new_defaults), data.get("businessName", draft.get("businessName")), now_ts, new_status, draft_id), 
                       commit=True, conn=conn)
 
-        # Update item list by comparing changes
+        # Update, insert, and delete item records by comparing incoming list against existing DB rows
         incoming_items = data.get("items", [])
         existing_items_map = {it["id"]: it for it in draft.get("items", [])}
+        incoming_ids = set()
         updated_any = False
-        
+        user_email = user.get("email", "Human Reviewer")
+
         for it in incoming_items:
-            old_it = existing_items_map.get(it["id"])
-            if not old_it or _is_item_changed(old_it, it):
-                update_draft_item(draft_id, it["id"], it, user=user.get("email", "Human Reviewer"), conn=conn)
+            raw_id = str(it.get("id") or "")
+            old_it = existing_items_map.get(raw_id)
+            if not old_it or raw_id.startswith("temp_"):
+                # Persist newly added row (assign a permanent ID if temporary)
+                if not raw_id or raw_id.startswith("temp_"):
+                    it["id"] = uuid.uuid4().hex[:12]
+                add_draft_item(draft_id, it, conn=conn)
+                log_audit(draft_id, "ADD_ITEM", f"Added product '{it.get('productName', '')}' ({it['id']})", user=user_email, conn=conn)
+                incoming_ids.add(it["id"])
                 updated_any = True
-            
+            else:
+                incoming_ids.add(raw_id)
+                if _is_item_changed(old_it, it):
+                    update_draft_item(draft_id, raw_id, it, user=user_email, conn=conn)
+                    updated_any = True
+
+        # Remove items deleted by the user in the UI
+        for existing_id in existing_items_map:
+            if existing_id not in incoming_ids:
+                delete_draft_item(draft_id, existing_id, user=user_email, conn=conn)
+                updated_any = True
+
         if updated_any:
-            log_audit(draft_id, "UPDATE_DRAFT", "Draft changes and review steps saved.", user=user.get("email", "Human Reviewer"), conn=conn)
+            log_audit(draft_id, "UPDATE_DRAFT", "Draft changes and review steps saved.", user=user_email, conn=conn)
             
         conn.commit()
     except Exception as e:
@@ -1063,7 +1193,7 @@ def update_draft(draft_id: str, data: Dict[str, Any] = Body(...), user=Depends(g
     # Return the validated draft details directly so the client doesn't need to perform a separate GET fetch!
     updated_draft = get_draft(draft_id)
     items = updated_draft.get("items", [])
-    validated = validate_menu(items, DEFAULT_TEMPLATE)
+    validated = validate_menu(items, _resolve_template_path(updated_draft))
     updated_draft["items"] = validated
     return updated_draft
 
@@ -1074,6 +1204,14 @@ def delete_draft_api(draft_id: str, user=Depends(get_current_user)):
         return JSONResponse(status_code=404, content={"error": "Draft not found"})
     if not require_draft_access(draft, user):
         return JSONResponse(status_code=403, content={"error": "You do not have access to this draft"})
+    custom_tpl = (draft.get("defaults") or {}).get("templatePath")
+    if custom_tpl:
+        tpl_path = Path(custom_tpl)
+        if tpl_path.exists() and tpl_path.resolve().is_relative_to(UPLOAD_DIR.resolve()):
+            try:
+                os.remove(tpl_path)
+            except Exception:
+                pass
     delete_draft(draft_id)
     return {"status": "success"}
 
@@ -1183,14 +1321,14 @@ def generate_batch_descriptions(
             desc_prompt = f"Write a short, delicious, 1-sentence description (maximum 15 words) for the restaurant dish: '{item['productName']}'. Return ONLY the direct description sentence, do not add introductory phrases or quotes."
             try:
                 if gemini_key:
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={gemini_key}"
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={gemini_key}"
                     headers = {"Content-Type": "application/json"}
                     post_payload = {
                         "contents": [{
                             "parts": [{"text": desc_prompt}]
                         }]
                     }
-                    r = requests.post(url, json=post_payload, headers=headers, timeout=20)
+                    r = _post_to_gemini(url, post_payload, headers, timeout=20)
                     r.raise_for_status()
                     res_data = r.json()
                     ai_desc = res_data["candidates"][0]["content"]["parts"][0]["text"].strip().replace('"', '')
@@ -1252,8 +1390,9 @@ def approve_and_export_menu(draft_id: str, payload: Dict[str, Any] = Body(...), 
     if not require_draft_access(draft, user):
         return JSONResponse(status_code=403, content={"error": "You do not have access to this draft"})
         
-    # Re-run final validation
-    validated_items = validate_menu(draft["items"], DEFAULT_TEMPLATE)
+    # Re-run final validation using the draft's configured template
+    template_path = _resolve_template_path(draft)
+    validated_items = validate_menu(draft["items"], template_path)
     
     # Are there any blocking errors? Only approved items can be checked.
     # The checkbox agreement means the reviewer validates the items.
@@ -1299,13 +1438,11 @@ def approve_and_export_menu(draft_id: str, payload: Dict[str, Any] = Body(...), 
     webhook_url = None
     pos_company_id = draft.get("posCompanyId")
     if pos_company_id:
-        from database import execute_query
         rows = execute_query("SELECT company_name, output_format, webhook_url FROM pos_companies WHERE id = ?", (pos_company_id,))
         if rows:
             company_name, output_format, webhook_url = rows[0]
 
     # Export using the dynamic POS exporter
-    import re
     safe_business_name = re.sub(r'[\\/*?:"<>| ]', "_", draft['businessName'])
     
     if output_format in ["urbanpiper", "json"]:
@@ -1316,7 +1453,7 @@ def approve_and_export_menu(draft_id: str, payload: Dict[str, Any] = Body(...), 
         mime_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         
     output_path = OUTPUT_DIR / output_filename
-    export_pos_menu(output_format, validated_items, draft["businessName"], output_path)
+    export_pos_menu(output_format, validated_items, draft["businessName"], output_path, template_path=template_path)
     
     # Generate Review Report
     report_json_name = f"{safe_business_name}_review_report.json"
@@ -1328,7 +1465,6 @@ def approve_and_export_menu(draft_id: str, payload: Dict[str, Any] = Body(...), 
     generate_review_report(draft, audit_logs, report_json_path, report_txt_path)
     
     # Read files to return as Base64 data URIs so we don't persist them on the server
-    import base64
     xlsx_b64 = ""
     json_b64 = ""
     txt_b64 = ""
@@ -1351,7 +1487,6 @@ def approve_and_export_menu(draft_id: str, payload: Dict[str, Any] = Body(...), 
         payload = {}
         if output_format in ["urbanpiper", "json"]:
             try:
-                import json
                 payload = json.loads(output_path.read_text(encoding="utf-8"))
             except Exception:
                 payload = {"items": validated_items}
@@ -1413,10 +1548,14 @@ def get_health():
 
 @app.get("/download/{filename}")
 def download_file(filename: str, user=Depends(get_current_user)):
-    file_path = OUTPUT_DIR / filename
-    if not file_path.exists():
+    safe_name = Path(filename).name
+    if not safe_name or safe_name != filename:
+        return JSONResponse(status_code=400, content={"error": "Invalid filename"})
+    output_root = OUTPUT_DIR.resolve()
+    file_path = (output_root / safe_name).resolve()
+    if not file_path.is_relative_to(output_root) or not file_path.exists():
         return JSONResponse(status_code=404, content={"error": "File not found"})
-    return FileResponse(str(file_path), filename=filename)
+    return FileResponse(str(file_path), filename=safe_name)
 
 # Serve Frontend SPA
 @app.get("/")

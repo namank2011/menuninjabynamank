@@ -1,21 +1,16 @@
 # Security Policy
 
-## Supported Versions
+## Deployment & Hardening
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
-
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+- **Authentication:** Local single-user mode defaults to `ENABLE_AUTH=false`. For any shared, networked, or production deployment, set `ENABLE_AUTH=true`, a strong random `AUTH_SECRET_KEY`, and explicit `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_PASSWORD` values in `.env` (never commit `.env`).
+- **CORS:** Configure `ALLOWED_ORIGINS` with the exact origins allowed to access the API.
+- **POS API Keys & Webhooks:** Seeded POS partner keys are generated randomly per installation (or overridden via environment variables). Outbound webhook URLs must use `http`/`https` and are validated against loopback, link-local, and private IP ranges.
+- **File Handling:** Uploaded files and generated exports are validated against directory traversal (`Path.name` + `is_relative_to`) and temporary extraction artifacts are cleaned up after processing.
 
 ## Reporting a Vulnerability
 
-Use this section to tell people how to report a vulnerability.
+If you discover a security vulnerability in Menu Ninja:
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+1. **Do not** open a public GitHub issue with exploit details or sensitive credentials.
+2. Contact the repository maintainer privately (via GitHub security advisories or direct maintainer contact) with a description of the issue, reproduction steps, and affected files/endpoints.
+3. Allow reasonable time for triage and a fix before public disclosure.

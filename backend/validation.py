@@ -107,7 +107,7 @@ def validate_item(item: Dict[str, Any], validation_lists: Dict[str, List[str]], 
         errors.append({"type": "Blocking Error", "field": "taxCategory", "message": f"Invalid Tax Category: '{tax_cat}'."})
         
     tax_type = item.get("taxType", "GST")
-    if tax_type not in validation_lists.get("TaxType", VALIDATION_DEFAULTS["Tax Type"]):
+    if tax_type not in validation_lists.get("Tax Type", VALIDATION_DEFAULTS["Tax Type"]):
         errors.append({"type": "Blocking Error", "field": "taxType", "message": f"Invalid Tax Type: '{tax_type}'."})
         
     tax_val = item.get("taxValue")

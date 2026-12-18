@@ -1,129 +1,79 @@
-# Quick Menu Agent - Ollama + ShopVerse Bulk Upload
+# Menu Ninja — Restaurant Menu Digitizer
 
-This backend extracts menu items from images, PDFs, Excel files, Word files, CSV, or TXT and writes them into the ShopVerse `Product Bulk` upload sheet.
+Menu Ninja is a full-stack **FastAPI + Vanilla JS** application that extracts restaurant menus from images, PDFs, Word documents, Excel spreadsheets, CSV, and plain text into validated POS bulk-upload sheets (**ShopVerse**, **Petpooja**, **SlickPOS**, **UrbanPiper**, or **JSON**).
 
-## What it does
+## Features
 
-- Uses Ollama locally for menu extraction.
-- Supports image menus using an Ollama vision model.
-- Supports PDFs: text PDF first; scanned PDF fallback uses vision page images.
-- Keeps variations and prices separated by `#`.
-- Uses the uploaded ShopVerse bulk upload template.
-- Creates a review JSON so the team can verify low-confidence or missing price rows before final upload.
+- **Multi-format ingestion:** `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.pdf`, `.xlsx`, `.xlsm`, `.xls`, `.csv`, `.docx`, `.doc`, and `.txt`. (Legacy `.doc` requires LibreOffice.)
+- **Multiple extraction engines:**
+  - **Tabular bypass** for `.xlsx` / `.xlsm` / `.xls` / `.csv`.
+  - **Google Gemini Cloud** (text and vision, defaulting to `gemini-2.5-flash` with fallback model rotation).
+  - **Ollama Local** (`llama3.1:latest` / `llava:latest`).
+  - **Offline fallback** using RapidOCR / Tesseract + heuristic parsing.
+- **3-step review UI:** Verify & Clean (inline editing, `#`-delimited variations, category merge, bulk/single AI descriptions), Visual Preview, and Approve & Export (`.xlsx`/`.json` + `.txt`/`.json` audit reports).
+- **Learning memory & validation:** Persists human corrections in `learning_memory` and validates mandatory fields, dietary tags, tax types, variation sequences, and duplicates.
+- **POS API & Webhooks:** `POST /api/v1/pos/extract` with `X-POS-API-Key` authentication and optional webhook delivery.
 
-
-## Supported input files
-
-The `menu_file` upload accepts:
-
-- Images: `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.tif`, `.tiff`
-- PDF: `.pdf`
-- Excel: `.xlsx`, `.xlsm`, `.xls`, `.csv`
-- Word: `.docx` and `.doc`
-- Text: `.txt`
-
-Important: `.docx` works directly. Old `.doc` files need LibreOffice installed because Python cannot reliably read old binary Word files directly. For best results, upload `.docx` or PDF.
-
-Routing logic:
-
-- Images go to the Ollama vision model.
-- Scanned PDFs are converted page-wise to images and sent to the vision model.
-- Text PDFs, Excel, Word, CSV, and TXT are converted into clean text and sent to the text model.
-
-## Install
+## Setup (macOS / Linux)
 
 ```bash
-cd C:\Users\Amonex\QuickMenuAgent
-python -m venv venv
-venv\Scripts\activate
+python3.12 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
 ```
 
-## Ollama setup
-
-Install/pull models. You can use any good local model, but set the same names in `.env` or environment variables.
-
-```bash
-ollama pull llama3.1:8b
-ollama pull llava:7b
-```
-
-Optional environment setup on Windows PowerShell:
+On Windows PowerShell:
 
 ```powershell
-$env:OLLAMA_BASE_URL="http://localhost:11434"
-$env:OLLAMA_TEXT_MODEL="llama3.1:8b"
-$env:OLLAMA_VISION_MODEL="llava:7b"
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-## Run API
+### Configuration (`.env`)
+
+See [`.env.example`](.env.example) for all options:
+
+- `GEMINI_API_KEY` / `GEMINI_MODEL` (default `gemini-2.5-flash`) — or enter your key in the UI **Settings / API Key** modal.
+- `OLLAMA_BASE_URL`, `OLLAMA_TEXT_MODEL`, `OLLAMA_VISION_MODEL`, `OLLAMA_TIMEOUT` — for local Ollama inference.
+- `ENABLE_AUTH` (default `false` for local single-user use; set `true` for multi-user deployments alongside `AUTH_SECRET_KEY`, `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`).
+- `ALLOWED_ORIGINS` — comma-separated CORS allowlist (defaults to `http://127.0.0.1:8000,http://localhost:8000`).
+- `DATABASE_URL` — optional PostgreSQL connection string (defaults to local SQLite in `outputs/shopverse_agent.db`, or `/tmp/shopverse_agent.db` on Vercel).
+
+## Running the App
 
 ```bash
-uvicorn backend.main:app --reload
+.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open:
-```text
-http://127.0.0.1:8000/docs
-```
+- **Web App:** `http://127.0.0.1:8000`
+- **API Docs (Swagger):** `http://127.0.0.1:8000/docs`
+- **Health Check:** `GET /api/health`
 
-## Run API with Permanent Public Tunnel (100% Free, Uses Local Ollama)
-
-If you want to access your local dashboard using a permanent public URL from other devices (like a phone, tablet, or client computer) completely for free:
-
-```powershell
-./run_with_tunnel.ps1
-```
-This script allows you to choose:
-1. **Ngrok**: To expose your dashboard to a free permanent domain (e.g. `https://yourname.ngrok-free.app`). Register on [ngrok.com](https://ngrok.com/) to get your authtoken and static domain.
-2. **Serveo**: A zero-install SSH tunnel exposing your dashboard to `https://yoursubdomain.serveo.net`.
-
-
-Use `POST /extract-menu`:
-
-- `menu_file`: your menu image/PDF/Excel/Word file
-- `template_file`: `Bulk_Upload_Sheet_Format.xlsx`
-
-The response gives:
-
-- `download_output_url`: final bulk upload Excel
-- `download_review_url`: JSON review report
-
-## Run CLI
+### Running via CLI
 
 ```bash
-python -m backend.main --input "menu.jpg" --template "templates/Bulk_Upload_Sheet_Format.xlsx" --output "outputs/final_bulk_upload.xlsx" --review "outputs/review.json"
+.venv/bin/python -m backend.main \
+  --input "menu.jpg" \
+  --template "backend/templates/Bulk_Upload_Sheet_Format.xlsx" \
+  --output "outputs/final_bulk_upload.xlsx" \
+  --review "outputs/review.json"
 ```
 
-## Important output mapping
+## Testing
 
-The writer fills these template columns:
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
 
-- `Category Name*`
-- `Product Name*`
-- `Variation`
-- `Selling Price*`
-- `Listing Price`
-- `Master Status*`
-- `Menu Status*`
-- `Stock Status*`
-- `Description`
-- `Tax Category`
-- `Tax Type`
-- `Tax Value`
-- `Station`
-- `Dietary Tag`
-- `Get Weight from Weighing Scale`
-- `Image URL 1`
+## Output Mapping (ShopVerse)
 
-For variations:
+Variations and prices use `#` as the separator:
 
 ```text
-Variation = Small#Medium#Large
+Variation      = Small#Medium#Large
 Selling Price* = 99#149#199
-Listing Price = 99#149#199
+Listing Price  = 99#149#199
 ```
-
-## Review rule
-
-Rows with missing prices, missing names, invalid tags, or low confidence are flagged in the review JSON. Do not upload the bulk file until those rows are checked.

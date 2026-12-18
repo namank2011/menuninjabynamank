@@ -1,5 +1,20 @@
 
 
+// Attach session token header on API calls when auth is enabled
+(function () {
+    const originalFetch = window.fetch;
+    window.fetch = function (url, options) {
+        options = options || {};
+        options.headers = options.headers || {};
+        const token = localStorage.getItem('session_token');
+        if (token && typeof url === 'string' && url.startsWith('/api')) {
+            options.headers['Authorization'] = `Bearer ${token}`;
+            options.headers['X-Session-Token'] = token;
+        }
+        return originalFetch(url, options);
+    };
+})();
+
 // Menu Ninja Menu Digitizer Frontend SPA State
 let currentView = 'dashboard';
 let currentDraftId = null;
@@ -135,7 +150,7 @@ function renderUploadedFilesList() {
             <div class="file-info">
                 <i class="fa-solid ${typeIcon}"></i>
                 <div>
-                    <span class="file-name">${file.name}</span>
+                    <span class="file-name">${escapeHtml(file.name)}</span>
                     <span class="file-size">${(file.size / 1024).toFixed(1)} KB</span>
                 </div>
             </div>
@@ -345,7 +360,7 @@ async function loadDraft(draftId) {
                     }
                 });
                 if (infoStrings.length > 0) {
-                    telemetryText.innerHTML = `<strong>Processing Telemetry:</strong> ${infoStrings.join(', ')}`;
+                    telemetryText.innerHTML = `<strong>Processing Telemetry:</strong> ${escapeHtml(infoStrings.join(', '))}`;
                     telemetryBanner.style.display = 'flex';
                 } else {
                     telemetryBanner.style.display = 'none';
@@ -388,16 +403,17 @@ async function loadDraftsList() {
 
             // 3-state status badge: Draft / In Review / Approved
             let badgeClass, actionBtn;
+            const safeId = escapeJs(d.id);
             if (d.status === 'Approved') {
                 badgeClass = 'status-badge reviewed';
-                actionBtn = `<button class="secondary-btn btn-sm" onclick="loadDraft('${d.id}')"><i class="fa-solid fa-eye"></i> View</button>`;
+                actionBtn = `<button class="secondary-btn btn-sm" onclick="loadDraft('${safeId}')"><i class="fa-solid fa-eye"></i> View</button>`;
             } else if (d.status === 'In Review') {
                 badgeClass = 'status-badge review-required';
-                actionBtn = `<button class="primary-btn btn-sm" onclick="loadDraft('${d.id}')"><i class="fa-solid fa-pencil"></i> Resume</button>`;
+                actionBtn = `<button class="primary-btn btn-sm" onclick="loadDraft('${safeId}')"><i class="fa-solid fa-pencil"></i> Resume</button>`;
             } else {
                 // 'Draft' — never opened for review yet
                 badgeClass = 'status-badge not-reviewed';
-                actionBtn = `<button class="primary-btn btn-sm" onclick="loadDraft('${d.id}')"><i class="fa-solid fa-play"></i> Start Review</button>`;
+                actionBtn = `<button class="primary-btn btn-sm" onclick="loadDraft('${safeId}')"><i class="fa-solid fa-play"></i> Start Review</button>`;
             }
 
             // Build subtitle with engines/times
@@ -414,17 +430,17 @@ async function loadDraftsList() {
                     }
                 });
             }
-            const subTitleHtml = subTexts.length > 0 ? `<div style="font-size:11px; color:#888888; font-weight:normal; margin-top:4px;"><i class="fa-solid fa-gauge-high"></i> ${subTexts.join(', ')}</div>` : '';
+            const subTitleHtml = subTexts.length > 0 ? `<div style="font-size:11px; color:#888888; font-weight:normal; margin-top:4px;"><i class="fa-solid fa-gauge-high"></i> ${escapeHtml(subTexts.join(', '))}</div>` : '';
 
             tr.innerHTML = `
-                <td><strong>${d.businessName}</strong>${subTitleHtml}</td>
+                <td><strong>${escapeHtml(d.businessName)}</strong>${subTitleHtml}</td>
                 <td>${formatIsoDate(d.createdAt)}</td>
                 <td>${formatIsoDate(d.updatedAt)}</td>
-                <td><span class="${badgeClass}">${d.status}</span></td>
+                <td><span class="${badgeClass}">${escapeHtml(d.status)}</span></td>
                 <td class="actions-col">
                     <div style="display:flex; gap:6px;">
                         ${actionBtn}
-                        <button class="secondary-btn danger-btn btn-sm" onclick="deleteDraftApi('${d.id}')"><i class="fa-solid fa-trash"></i></button>
+                        <button class="secondary-btn danger-btn btn-sm" onclick="deleteDraftApi('${escapeJs(d.id)}')"><i class="fa-solid fa-trash"></i></button>
                     </div>
                 </td>
             `;
@@ -565,13 +581,6 @@ function updateFooterSummary() {
             Unapproved items: <strong>${pendingReview} total</strong>${descInfo}
         `;
     }
-
-    // Update red review required badge inside navigation bar
-    const badge = document.getElementById('flagged-count-badge');
-    if (badge) {
-        badge.textContent = invalidCount;
-        badge.style.display = invalidCount > 0 ? 'inline-block' : 'none';
-    }
 }
 
 // ----------------- VIEW 1: RAW EXTRACTION TABLE -----------------
@@ -687,7 +696,7 @@ function renderTableStage1() {
                 </select>
             </td>
             <td class="narrow-col">${it.confidence ? (it.confidence * 100).toFixed(0) + '%' : '-'}</td>
-            <td class="narrow-col">${it.validationErrors && it.validationErrors.length > 0 ? `<i class="fa-solid fa-circle-exclamation warning-text" title="${it.validationErrors[0].message}"></i>` : `<i class="fa-solid fa-circle-check" style="color:var(--success)"></i>`}</td>
+            <td class="narrow-col">${it.validationErrors && it.validationErrors.length > 0 ? `<i class="fa-solid fa-circle-exclamation warning-text" title="${escapeHtml(it.validationErrors[0].message)}"></i>` : `<i class="fa-solid fa-circle-check" style="color:var(--success)"></i>`}</td>
             <td class="actions-col">
                 <button class="action-icon-btn delete-icon" onclick="deleteLocalItem('${it.id}')" title="Delete Product"><i class="fa-solid fa-trash-can"></i></button>
             </td>
@@ -805,6 +814,11 @@ function addNewItemRow() {
 function deleteLocalItem(itemId) {
     if (confirm('Delete this product?')) {
         currentDraft.items = currentDraft.items.filter(it => it.id !== itemId);
+        if (selectedItemId === itemId) {
+            selectedItemId = null;
+            document.getElementById('source-viewer-active').style.display = 'none';
+            document.getElementById('source-viewer-empty').style.display = 'block';
+        }
         revalidateLocalMenu();
         renderTableStage1();
         updateFooterSummary();
@@ -841,68 +855,7 @@ function bulkApproveItems() {
     saveDraftProgress(true);
 }
 
-// ----------------- STAGE 2: FLAGGED RECORD RESOLUTION -----------------
-
-function renderTableStage2() {
-    const tbody = document.getElementById('stage2-table-body');
-    if (!tbody) return;
-    if (!currentDraft || !currentDraft.items) return;
-    tbody.innerHTML = '';
-
-    // Filter items with errors/warnings
-    const flagged = currentDraft.items.filter(it => {
-        return it.validationErrors && it.validationErrors.length > 0;
-    });
-
-    if (flagged.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" class="empty-state"><i class="fa-solid fa-circle-check" style="color:var(--success); font-size: 28px; margin-bottom:12px; display:block;"></i> All products clear! No validation flags detected. Click Next Step to continue.</td></tr>`;
-        return;
-    }
-
-    flagged.forEach(it => {
-        const tr = document.createElement('tr');
-        tr.onclick = () => selectItemForCompare(it);
-
-        const variations = it.variations || [];
-        const varStr = variations.map(v => `${v.name} (Selling: ${v.sellingPrice || '-'}, Listing: ${v.listingPrice || '-'})`).join('<br>');
-
-        let errorsListHtml = it.validationErrors.map(e => {
-            const labelClass = e.type === 'Blocking Error' ? 'badge-err blocking' : 'badge-err warning';
-            return `<div style="margin-bottom: 6px;"><span class="${labelClass}">${e.type}</span>: ${e.message}</div>`;
-        }).join('');
-
-        // Action selector or direct input for stage 2
-        tr.innerHTML = `
-            <td><span class="status-badge blocked">Flagged</span></td>
-            <td>
-                <input type="text" value="${escapeHtml(it.categoryName)}" onchange="updateLocalItem('${it.id}', 'categoryName', this.value)">
-            </td>
-            <td>
-                <input type="text" value="${escapeHtml(it.productName)}" onchange="updateLocalItem('${it.id}', 'productName', this.value)">
-            </td>
-            <td style="font-size:12px; color:var(--text-secondary);">${varStr}</td>
-            <td>${errorsListHtml}</td>
-            <td>
-                <button class="primary-btn btn-sm" onclick="quickFixModal('${it.id}')"><i class="fa-solid fa-wrench"></i> Fix Item</button>
-            </td>
-        `;
-        tbody.appendChild(tr);
-    });
-}
-
-function quickFixModal(itemId) {
-    // Navigate user's visual focus to Stage 1 grid to clean the specific field highlighted in Red
-    goToStep(1);
-    const searchInput = document.getElementById('stage1-search');
-    const item = currentDraft.items.find(it => it.id === itemId);
-    if (item) {
-        searchInput.value = item.productName;
-        renderTableStage1();
-        selectItemForCompare(item);
-    }
-}
-
-// ----------------- STAGE 3: CATEGORY REVIEW & MERGING -----------------
+// ----------------- CATEGORY REVIEW & MERGING -----------------
 
 function renderCategoryReview() {
     const container = document.getElementById('category-cards-list');
@@ -1000,71 +953,7 @@ function executeCategoryMerge() {
     }
 }
 
-// ----------------- STAGE 4: PRICE & VARIATIONS REVIEW -----------------
-
-function renderVariationsReview() {
-    const container = document.getElementById('variations-grid-list');
-    if (!container) return;
-    if (!currentDraft || !currentDraft.items) return;
-    container.innerHTML = '';
-
-    // Filter products containing variations
-    const varItems = currentDraft.items.filter(it => {
-        return it.variations && (
-            it.variations.length > 1 ||
-            (it.variations.length === 1 && it.variations[0].name !== '')
-        );
-    });
-
-    if (varItems.length === 0) {
-        container.innerHTML = `<div class="empty-state" style="grid-column:span 2;"><i class="fa-solid fa-circle-info" style="font-size:24px; margin-bottom:8px; display:block;"></i> No variation items in this menu. Everything is flat, single-priced products.</div>`;
-        return;
-    }
-
-    varItems.forEach(it => {
-        const card = document.createElement('div');
-        card.className = 'var-product-card';
-
-        const rowsHtml = it.variations.map((v, i) => `
-            <tr>
-                <td><strong>${escapeHtml(v.name)}</strong></td>
-                <td>₹${v.sellingPrice || '-'}</td>
-                <td>₹${v.listingPrice || v.sellingPrice || '-'}</td>
-            </tr>
-        `).join('');
-
-        const finalVarStr = it.variations.map(v => v.name).join('#');
-        const finalSpStr = it.variations.map(v => v.sellingPrice || '').join('#');
-        const finalLpStr = it.variations.map(v => v.listingPrice || v.sellingPrice || '').join('#');
-
-        card.innerHTML = `
-            <div class="var-card-header">
-                <h4>${escapeHtml(it.productName)}</h4>
-                <span>Group: ${escapeHtml(it.variantGroupName || 'Size')}</span>
-            </div>
-            <table class="var-grid-table">
-                <thead>
-                    <tr>
-                        <th>Variation Name</th>
-                        <th>Selling Price</th>
-                        <th>Listing Price (MRP)</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    ${rowsHtml}
-                </tbody>
-            </table>
-            <div class="var-representation-preview">
-                <span class="rep-item"><strong>Variation:</strong> ${escapeHtml(finalVarStr)}</span>
-                <span class="rep-item"><strong>Selling Price*:</strong> ${escapeHtml(finalSpStr)}</span>
-                <span class="rep-item"><strong>Listing Price:</strong> ${escapeHtml(finalLpStr)}</span>
-            </div>
-        `;
-        container.appendChild(card);
-    });
-}
-
-// ----------------- STAGE 5: MENU preview -----------------
+// ----------------- STEP 2: MENU PREVIEW -----------------
 
 function renderMenuPreview() {
     const container = document.getElementById('menu-preview-container');
@@ -1100,18 +989,19 @@ function renderMenuPreview() {
             let varsHtml = '';
 
             if (variations.length > 1 || (variations.length === 1 && variations[0].name !== '')) {
-                priceHtml = variations.map(v => `₹${v.sellingPrice}`).join(' / ');
-                varsHtml = `<span class="menu-item-vars">Sizes: ${variations.map(v => `${v.name}`).join(', ')}</span>`;
+                priceHtml = variations.map(v => `₹${escapeHtml(v.sellingPrice)}`).join(' / ');
+                varsHtml = `<span class="menu-item-vars">Sizes: ${variations.map(v => `${escapeHtml(v.name)}`).join(', ')}</span>`;
             } else if (variations.length === 1) {
-                priceHtml = `₹${variations[0].sellingPrice || '0'}`;
+                priceHtml = `₹${escapeHtml(variations[0].sellingPrice || '0')}`;
             }
 
             let dietClass = 'veg';
-            if (it.dietaryTag === 'Non-Veg') dietClass = 'non-veg';
-            else if (it.dietaryTag === 'Egg') dietClass = 'egg';
+            const lowerDiet = String(it.dietaryTag || '').toLowerCase();
+            if (lowerDiet.includes('non')) dietClass = 'non-veg';
+            else if (lowerDiet === 'egg') dietClass = 'egg';
 
             const dietIndicator = it.dietaryTag
-                ? `<span class="diet-tag-indicator ${dietClass}">${it.dietaryTag}</span>`
+                ? `<span class="diet-tag-indicator ${dietClass}">${escapeHtml(it.dietaryTag)}</span>`
                 : '';
 
             return `
@@ -1293,9 +1183,9 @@ function selectItemForCompare(item) {
             const color = isBlocking ? '#e74c3c' : '#f39c12';
             const bg = isBlocking ? 'rgba(231, 76, 60, 0.15)' : 'rgba(243, 156, 18, 0.15)';
             return `<div style="margin-bottom: 8px; font-size: 12px; border-bottom: 1px solid rgba(0,0,0,0.05); padding-bottom: 8px;">
-                <span style="background-color: ${color}; color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; text-transform: uppercase; margin-right: 6px; display: inline-block;">${e.type}</span>
-                <span style="font-weight: 600; color: #2c3e50;">Field: ${e.field}</span>
-                <div style="margin-top: 5px; color: #444; line-height: 1.4; font-weight: 500;">${e.message}</div>
+                <span style="background-color: ${color}; color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; text-transform: uppercase; margin-right: 6px; display: inline-block;">${escapeHtml(e.type)}</span>
+                <span style="font-weight: 600; color: #2c3e50;">Field: ${escapeHtml(e.field)}</span>
+                <div style="margin-top: 5px; color: #444; line-height: 1.4; font-weight: 500;">${escapeHtml(e.message)}</div>
             </div>`;
         }).join('');
         errorsGroup.style.display = 'block';
@@ -1357,7 +1247,7 @@ async function generateSingleDescription() {
 
                 // Redraw table
                 if (currentStep === 1) renderTableStage1();
-                else if (currentStep === 2) renderTableStage2();
+                else if (currentStep === 2) renderMenuPreview();
                 updateFooterSummary();
             }
             showToast('AI description generated successfully!', 'success');
@@ -1499,9 +1389,9 @@ async function toggleAuditLogsModal() {
                         const tr = document.createElement('tr');
                         tr.innerHTML = `
                             <td><small>${formatIsoDate(log.timestamp)}</small></td>
-                            <td><strong>${log.user}</strong></td>
-                            <td><span class="status-badge reviewed">${log.action}</span></td>
-                            <td>${log.details}</td>
+                            <td><strong>${escapeHtml(log.user)}</strong></td>
+                            <td><span class="status-badge reviewed">${escapeHtml(log.action)}</span></td>
+                            <td>${escapeHtml(log.details)}</td>
                         `;
                         tbody.appendChild(tr);
                     });
@@ -1515,10 +1405,6 @@ async function toggleAuditLogsModal() {
 }
 
 // ----------------- LOCAL VALIDATION IMPLEMENTATION -----------------
-
-// Helper lists
-const ALLERGENS = ["Gluten", "Crustacean", "Egg", "Fish", "Nuts", "Peanut", "Soyabeans", "Milk", "Sulphite"];
-const PORTION_UNITS = ["grams", "kg", "inches", "litre", "ml", "ounces", "pounds", "serves", "slices", "cms", "piece", "scoop"];
 
 function revalidateLocalMenu() {
     if (!currentDraft || !currentDraft.items) return;
@@ -1660,12 +1546,17 @@ function toggleGuideBanner() {
 
 function escapeHtml(str) {
     if (!str) return '';
-    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+    return str.toString()
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
 }
 
 function escapeJs(str) {
     if (!str) return '';
-    return str.replace(/'/g, "\\'").replace(/"/g, '\\"');
+    return str.toString().replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/"/g, '\\"');
 }
 
 function formatIsoDate(isoString) {
@@ -1685,7 +1576,7 @@ function loadSavedSettings() {
 
 function toggleSettingsModal() {
     const modal = document.getElementById('settings-modal');
-    if (modal.style.display === 'none') {
+    if (!modal.style.display || modal.style.display === 'none') {
         loadSavedSettings();
         modal.style.display = 'flex';
     } else {
@@ -1704,9 +1595,21 @@ function saveSettings() {
 let currentUser = null;
 
 async function checkAuthentication() {
-    // Bypass authentication to simplify extraction as requested
-    currentUser = { email: "local@admin", role: "super_admin" };
-    onLoginSuccess(currentUser, "");
+    try {
+        const meRes = await fetch('/api/auth/me');
+
+        if (meRes.ok) {
+            currentUser = await meRes.json();
+            onLoginSuccess(currentUser);
+        } else {
+            localStorage.removeItem('session_token');
+            onLoginRequired();
+        }
+    } catch (e) {
+        console.error("Auth check failed:", e);
+        localStorage.removeItem('session_token');
+        onLoginRequired();
+    }
 }
 
 function hideGlobalLoader() {
@@ -1717,7 +1620,7 @@ function hideGlobalLoader() {
     }
 }
 
-function onLoginSuccess(user, googleClientId) {
+function onLoginSuccess(user) {
     currentUser = user;
 
     document.getElementById('login-container').style.display = 'none';
@@ -1727,14 +1630,6 @@ function onLoginSuccess(user, googleClientId) {
     document.getElementById('logged-in-email').title = user.email;
 
     const isAdmin = user.role === 'super_admin';
-
-    // User Management nav button: admin only
-    const usersBtn = document.getElementById('btn-users');
-    if (usersBtn) usersBtn.style.display = isAdmin ? 'flex' : 'none';
-
-    // POS Integrations nav button: admin only
-    const posBtn = document.getElementById('btn-pos-integrations');
-    if (posBtn) posBtn.style.display = isAdmin ? 'flex' : 'none';
 
     // Settings button: admin only
     const settingsBtn = document.getElementById('btn-settings');
@@ -1766,77 +1661,11 @@ function onLoginSuccess(user, googleClientId) {
     }
 }
 
-function onLoginRequired(googleClientId) {
+function onLoginRequired() {
     currentUser = null;
     document.getElementById('login-container').style.display = 'flex';
     document.querySelector('.app-container').style.display = 'none';
-
-    initGoogleAuth(googleClientId);
     hideGlobalLoader();
-}
-
-function initGoogleAuth(clientId) {
-    const section = document.getElementById('google-signin-section');
-    const alertBox = document.getElementById('google-desc-alert');
-    const loginCard = document.querySelector('.g_id_signin');
-
-    if (!clientId) {
-        if (alertBox) alertBox.style.display = 'block';
-        if (loginCard) loginCard.style.display = 'none';
-        return;
-    }
-
-    if (alertBox) alertBox.style.display = 'none';
-    if (loginCard) loginCard.style.display = 'inline-block';
-
-    try {
-        google.accounts.id.initialize({
-            client_id: clientId,
-            callback: handleGoogleLoginResponse
-        });
-        google.accounts.id.renderButton(
-            document.querySelector(".g_id_signin"),
-            { theme: "outline", size: "large", width: "320" }
-        );
-        google.accounts.id.prompt();
-    } catch (e) {
-        console.error("Google auth init error:", e);
-    }
-}
-
-async function handleGoogleLoginResponse(response) {
-    const token = response.credential;
-    const submitBtn = document.getElementById('btn-login-submit');
-    submitBtn.disabled = true;
-    const oldText = submitBtn.innerHTML;
-    submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Google Sign In...`;
-
-    try {
-        const res = await fetch('/api/auth/google', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ credential: token })
-        });
-
-        if (res.ok) {
-            const data = await res.json();
-            if (data.token) {
-                localStorage.setItem('session_token', data.token);
-            }
-            showToast('Google login successful!', 'success');
-            onLoginSuccess(data.user);
-        } else {
-            const err = await res.json();
-            showToast(err.error || 'Google login failed', 'error');
-        }
-    } catch (e) {
-        showToast('System request failure: ' + e.message, 'error');
-    } finally {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = oldText;
-    }
 }
 
 async function handleEmailLogin(event) {
@@ -1891,363 +1720,8 @@ async function handleLogout() {
     }
 }
 
-// ----------------- USER MANAGEMENT FLOW -----------------
-function toggleAddUserModal() {
-    const modal = document.getElementById('add-user-modal');
-    modal.style.display = modal.style.display === 'none' || !modal.style.display ? 'flex' : 'none';
-    if (modal.style.display === 'flex') {
-        document.getElementById('add-user-form').reset();
-        onRoleSelectChange();
-    }
-}
-
-function openAddUserModal() {
-    toggleAddUserModal();
-}
-
-function onRoleSelectChange() {
-    const role = document.getElementById('new-user-role').value;
-    const desc = document.getElementById('role-desc-text');
-    if (desc) {
-        if (role === 'super_admin') {
-            desc.innerHTML = '<i class="fa-solid fa-circle-info" style="margin-right:4px;"></i> Super Administrators have full access: user management, settings, and all menus across the system.';
-        } else {
-            desc.innerHTML = '<i class="fa-solid fa-circle-info" style="margin-right:4px;"></i> Menu Operators can upload, extract, review and download their own menus only.';
-        }
-    }
-}
-
-async function handleAddUserSubmit(event) {
-    event.preventDefault();
-    const email = document.getElementById('new-user-email').value.trim();
-    const role = document.getElementById('new-user-role').value;
-    const password = document.getElementById('new-user-password').value;
-
-    if (!password || password.length < 6) {
-        showToast('Password is required and must be at least 6 characters.', 'error');
-        return;
-    }
-
-    try {
-        const res = await fetch('/api/users', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ email, role, password })
-        });
-
-        if (res.ok) {
-            const roleName = role === 'super_admin' ? 'Super Administrator' : 'Menu Operator';
-            showToast(`User created as ${roleName}!`, 'success');
-            toggleAddUserModal();
-            loadUsersList();
-        } else {
-            const err = await res.json();
-            showToast(err.error || 'Failed to create user', 'error');
-        }
-    } catch (e) {
-        showToast('Error creating user: ' + e.message, 'error');
-    }
-}
-
-async function loadUsersList() {
-    const tbody = document.getElementById('whitelist-users-body');
-    if (!tbody) return;
-
-    tbody.innerHTML = `<tr><td colspan="5" class="empty-state"><i class="fa-solid fa-spinner fa-spin"></i> Loading whitelist records...</td></tr>`;
-
-    try {
-        const res = await fetch('/api/users');
-        if (res.ok) {
-            const users = await res.json();
-            if (users.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="5" class="empty-state">No users whitelisted yet.</td></tr>`;
-                return;
-            }
-            tbody.innerHTML = users.map(u => {
-                const label = u.role === 'super_admin'
-                    ? '<span class="role-badge-admin"><i class="fa-solid fa-user-shield"></i> Super Admin</span>'
-                    : '<span class="role-badge-reviewer"><i class="fa-solid fa-user"></i> Menu Operator</span>';
-                const statusChecked = u.is_allowed ? 'checked' : '';
-                const isSuperAdminEmail = u.email === 'namankshetri2@gmail.com';
-                const toggleDisabled = isSuperAdminEmail ? 'disabled' : '';
-
-                return `<tr class="whitelist-row">
-                    <td class="whitelist-table-cell-bold">${escapeHtml(u.email)}</td>
-                    <td class="whitelist-table-cell">${label}</td>
-                    <td class="whitelist-table-cell-muted">${new Date(u.created_at).toLocaleString()}</td>
-                    <td class="whitelist-table-cell">
-                        <label class="whitelist-switch-label">
-                            <input type="checkbox" class="whitelist-switch-input" ${statusChecked} ${toggleDisabled} onchange="toggleUserAccess('${u.email}', this.checked)">
-                            <span class="whitelist-switch-slider"></span>
-                        </label>
-                    </td>
-                    <td class="whitelist-table-cell-right">
-                        <button onclick="deleteUserWhitelist('${u.email}')" class="secondary-btn btn-sm ${isSuperAdminEmail ? 'whitelist-btn-delete-hidden' : 'whitelist-btn-delete-visible'}">
-                            <i class="fa-solid fa-trash"></i> Delete
-                        </button>
-                    </td>
-                </tr>`;
-            }).join('');
-        } else {
-            tbody.innerHTML = `<tr><td colspan="5" class="empty-state whitelist-error-state">Failed to load whitelisted users.</td></tr>`;
-        }
-    } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="5" class="empty-state whitelist-error-state">Connection error: ${e.message}</td></tr>`;
-    }
-}
-
-async function toggleUserAccess(email, isAllowed) {
-    try {
-        const res = await fetch(`/api/users/${encodeURIComponent(email)}/toggle`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ is_allowed: isAllowed })
-        });
-        if (res.ok) {
-            showToast(`Access status updated for ${email}`, 'success');
-        } else {
-            const err = await res.json();
-            showToast(err.error || 'Failed to update access', 'error');
-            loadUsersList();
-        }
-    } catch (e) {
-        showToast('Connection error: ' + e.message, 'error');
-        loadUsersList();
-    }
-}
-
-async function deleteUserWhitelist(email) {
-    if (!confirm(`Are you sure you want to remove access and delete whitelisted email: ${email}?`)) {
-        return;
-    }
-    try {
-        const res = await fetch(`/api/users/${encodeURIComponent(email)}`, {
-            method: 'DELETE'
-        });
-        if (res.ok) {
-            showToast(`Successfully deleted ${email}`, 'success');
-            loadUsersList();
-        } else {
-            const err = await res.json();
-            showToast(err.error || 'Failed to delete user', 'error');
-        }
-    } catch (e) {
-        showToast('Connection error: ' + e.message, 'error');
-    }
-}
-
-function escapeHtml(text) {
-    if (!text) return '';
-    return text.toString()
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
-}
-
 // Bind to window context mapping for template/inline HTML call accessibility
 window.checkAuthentication = checkAuthentication;
-window.handleGoogleLoginResponse = handleGoogleLoginResponse;
 window.handleEmailLogin = handleEmailLogin;
 window.handleLogout = handleLogout;
-window.toggleAddUserModal = toggleAddUserModal;
-window.openAddUserModal = openAddUserModal;
-window.handleAddUserSubmit = handleAddUserSubmit;
-window.toggleUserAccess = toggleUserAccess;
-window.deleteUserWhitelist = deleteUserWhitelist;
-window.onRoleSelectChange = onRoleSelectChange;
-
-// ----------------- POS INTEGRATIONS SYSTEM -----------------
-function toggleAddPOSModal() {
-    const modal = document.getElementById('add-pos-modal');
-    modal.style.display = modal.style.display === 'none' || !modal.style.display ? 'flex' : 'none';
-}
-
-function openAddPOSCompanyModal() {
-    document.getElementById('pos-modal-title').innerHTML = '<i class="fa-solid fa-link" style="margin-right:8px;"></i>Register POS Integration';
-    document.getElementById('pos-company-id-input').value = '';
-    document.getElementById('pos-company-name').value = '';
-    document.getElementById('pos-output-format').value = 'shopverse';
-    document.getElementById('pos-webhook-url').value = '';
-    document.getElementById('pos-api-key').value = '';
-    document.getElementById('pos-api-key').placeholder = 'Leave empty to auto-generate a secure token';
-    toggleAddPOSModal();
-}
-
-function openEditPOSCompanyModal(id, name, format, webhook, apiKey) {
-    document.getElementById('pos-modal-title').innerHTML = '<i class="fa-solid fa-pen-to-square" style="margin-right:8px;"></i>Edit POS Integration';
-    document.getElementById('pos-company-id-input').value = id;
-    document.getElementById('pos-company-name').value = name;
-    document.getElementById('pos-output-format').value = format;
-    document.getElementById('pos-webhook-url').value = webhook || '';
-    document.getElementById('pos-api-key').value = apiKey || '';
-    document.getElementById('pos-api-key').placeholder = 'API Key';
-    toggleAddPOSModal();
-}
-
-async function handlePOSSubmit(event) {
-    event.preventDefault();
-    const id = document.getElementById('pos-company-id-input').value;
-    const company_name = document.getElementById('pos-company-name').value.trim();
-    const output_format = document.getElementById('pos-output-format').value;
-    const webhook_url = document.getElementById('pos-webhook-url').value.trim();
-    const api_key = document.getElementById('pos-api-key').value.trim();
-
-    const payload = {
-        company_name,
-        output_format,
-        webhook_url: webhook_url || null,
-        api_key: api_key || null
-    };
-
-    try {
-        let res;
-        if (id) {
-            // Edit
-            res = await fetch(`/api/admin/pos-companies/${id}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-        } else {
-            // Create
-            res = await fetch('/api/admin/pos-companies', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-        }
-
-        if (res.ok) {
-            showToast(id ? 'POS company integration updated successfully!' : 'POS company registered successfully!', 'success');
-            toggleAddPOSModal();
-            loadPOSCompaniesList();
-        } else {
-            const err = await res.json();
-            showToast(err.error || 'Failed to save POS integration details.', 'error');
-        }
-    } catch (e) {
-        showToast('Error: ' + e.message, 'error');
-    }
-}
-
-async function loadPOSCompaniesList() {
-    const tbody = document.getElementById('pos-companies-body');
-    if (!tbody) return;
-
-    tbody.innerHTML = `<tr><td colspan="5" class="empty-state"><i class="fa-solid fa-spinner fa-spin"></i> Loading registered POS systems...</td></tr>`;
-
-    try {
-        const res = await fetch('/api/admin/pos-companies');
-        if (res.ok) {
-            const companies = await res.json();
-            if (companies.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="5" class="empty-state">No POS integrations found. Register your first POS company to get started.</td></tr>`;
-                return;
-            }
-            tbody.innerHTML = companies.map(c => {
-                const badgeClass = 'pos-badge';
-                const keyFormatted = c.api_key;
-                const escName = escapeHtml(c.company_name);
-                const escFormat = escapeHtml(c.output_format);
-                const escWebhook = c.webhook_url ? escapeHtml(c.webhook_url) : '<span class="status-badge-inactive">None</span>';
-
-                return `<tr>
-                    <td><strong>${escName}</strong></td>
-                    <td style="font-family: monospace;">
-                        <span>${keyFormatted}</span>
-                        <button class="pos-key-copy-btn" onclick="copyPOSApiKey('${c.api_key}')">
-                            <i class="fa-solid fa-copy"></i> Copy
-                        </button>
-                    </td>
-                    <td><span class="${badgeClass}">${escFormat}</span></td>
-                    <td class="text-muted" style="max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escWebhook}</td>
-                    <td>
-                        <button onclick="openEditPOSCompanyModal('${c.id}', '${escapeJsStr(c.company_name)}', '${c.output_format}', '${escapeJsStr(c.webhook_url || "")}', '${c.api_key}')" class="secondary-btn btn-sm" style="margin-right: 6px;">
-                            <i class="fa-solid fa-edit"></i> Edit
-                        </button>
-                        <button onclick="deletePOSCompany('${c.id}')" class="danger-btn btn-sm">
-                            <i class="fa-solid fa-trash"></i> Delete
-                        </button>
-                    </td>
-                </tr>`;
-            }).join('');
-        } else {
-            tbody.innerHTML = `<tr><td colspan="5" class="empty-state error-text">Failed to retrieve POS integrations list.</td></tr>`;
-        }
-    } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="5" class="empty-state error-text">Connection error: ${e.message}</td></tr>`;
-    }
-}
-
-async function loadPOSCompanySelectOptions() {
-    const select = document.getElementById('form-pos-company');
-    if (!select) return;
-
-    // Clear existing dynamic options but keep the first one
-    select.innerHTML = '<option value="" selected>None (Standard ShopVerse format)</option>';
-
-    try {
-        const res = await fetch('/api/admin/pos-companies');
-        if (res.ok) {
-            const companies = await res.json();
-            companies.forEach(company => {
-                const opt = document.createElement('option');
-                opt.value = company.id;
-                opt.textContent = `${company.company_name} (${company.output_format.toUpperCase()})`;
-                select.appendChild(opt);
-            });
-        }
-    } catch (e) {
-        console.error("Failed to load POS partner options:", e);
-    }
-}
-
-async function deletePOSCompany(id) {
-    if (!confirm('Are you sure you want to permanently delete this POS company integration and revoke its API key?')) {
-        return;
-    }
-    try {
-        const res = await fetch(`/api/admin/pos-companies/${id}`, {
-            method: 'DELETE'
-        });
-        if (res.ok) {
-            showToast('POS integration removed successfully.', 'success');
-            loadPOSCompaniesList();
-        } else {
-            const err = await res.json();
-            showToast(err.error || 'Failed to remove POS integration.', 'error');
-        }
-    } catch (e) {
-        showToast('Error: ' + e.message, 'error');
-    }
-}
-
-function copyPOSApiKey(key) {
-    navigator.clipboard.writeText(key).then(() => {
-        showToast('POS API key copied to clipboard!', 'success');
-    }).catch(err => {
-        showToast('Failed to copy API key: ' + err, 'error');
-    });
-}
-
-function escapeJsStr(str) {
-    if (!str) return '';
-    return str.replace(/'/g, "\\'").replace(/"/g, '\\"');
-}
-
-// Window bindings
-window.toggleAddPOSModal = toggleAddPOSModal;
-window.openAddPOSCompanyModal = openAddPOSCompanyModal;
-window.openEditPOSCompanyModal = openEditPOSCompanyModal;
-window.handlePOSSubmit = handlePOSSubmit;
-window.loadPOSCompaniesList = loadPOSCompaniesList;
-window.loadPOSCompanySelectOptions = loadPOSCompanySelectOptions;
-window.deletePOSCompany = deletePOSCompany;
-window.copyPOSApiKey = copyPOSApiKey;
 

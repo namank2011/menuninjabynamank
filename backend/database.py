@@ -1,4 +1,5 @@
 import os
+import secrets
 import sqlite3
 import json
 import uuid
@@ -89,11 +90,14 @@ def init_db():
         except Exception:
             pass
         run_ddl("ALTER TABLE drafts ADD COLUMN created_by TEXT")
-        # Backfill existing drafts to super admin
+        # Backfill existing drafts to configured admin
         try:
-            cursor.execute("UPDATE drafts SET created_by = 'namankshetri2@gmail.com' WHERE created_by IS NULL")
+            default_owner = os.getenv("SUPER_ADMIN_EMAIL", "admin@menuninja.local").strip().lower()
             if is_postgres:
+                cursor.execute("UPDATE drafts SET created_by = %s WHERE created_by IS NULL", (default_owner,))
                 conn.commit()
+            else:
+                cursor.execute("UPDATE drafts SET created_by = ? WHERE created_by IS NULL", (default_owner,))
         except Exception:
             pass
     
@@ -188,8 +192,11 @@ def init_db():
             pass
         run_ddl("ALTER TABLE drafts ADD COLUMN pos_company_id TEXT")
 
-    # Ensure super admin exists
+    # Ensure super admin exists (credentials configured via environment variables)
     try:
+        super_admin_email = os.getenv("SUPER_ADMIN_EMAIL", "admin@menuninja.local").strip().lower()
+        super_admin_password = os.getenv("SUPER_ADMIN_PASSWORD", "")
+
         q_check = "SELECT COUNT(*) FROM users WHERE LOWER(email) = LOWER(?)"
         q_insert = """
             INSERT INTO users (email, role, password_hash, is_allowed, created_at)
@@ -199,17 +206,14 @@ def init_db():
             q_check = q_check.replace("?", "%s")
             q_insert = q_insert.replace("?", "%s")
 
-        cursor.execute(q_check, ("namankshetri2@gmail.com",))
+        cursor.execute(q_check, (super_admin_email,))
         cnt = cursor.fetchone()[0]
         if is_postgres:
             conn.commit()
         if cnt == 0:
-            import hashlib
-            # Hash password 2011@Naman with static seed representation
-            hashed = hashlib.sha256(( "2011@Naman" + "superadminsalt" ).encode("utf-8")).hexdigest()
-            cursor.execute(q_insert, ("namankshetri2@gmail.com", "super_admin", hashed, datetime.datetime.now().isoformat()))
-            if is_postgres:
-                conn.commit()
+            hashed = hash_password(super_admin_password) if super_admin_password else None
+            cursor.execute(q_insert, (super_admin_email, "super_admin", hashed, datetime.datetime.now().isoformat()))
+            conn.commit()
             print("[Database] Super admin user successfully initialized.")
     except Exception as e:
         print(f"Error initializing super admin or user check: {e}")
@@ -218,7 +222,7 @@ def init_db():
         except Exception:
             pass
 
-    # Seed POS integration companies if not present
+    # Seed POS integration companies with unique per-install API keys if not present
     try:
         q_pos_check = "SELECT COUNT(*) FROM pos_companies WHERE company_name = ?"
         q_pos_insert = """
@@ -230,10 +234,10 @@ def init_db():
             q_pos_insert = q_pos_insert.replace("?", "%s")
 
         defaults = [
-            ("pos-1", "Petpooja", "petpooja-secret-key-999", "petpooja", None),
-            ("pos-2", "UrbanPiper", "urbanpiper-secret-key-888", "urbanpiper", None),
-            ("pos-3", "SlickPOS", "slickpos-secret-key-777", "slickpos", None),
-            ("pos-4", "ShopVerse", "shopverse-secret-key-666", "shopverse", None)
+            ("pos-1", "Petpooja", os.getenv("PETPOOJA_POS_API_KEY") or f"pos-{secrets.token_hex(12)}", "petpooja", None),
+            ("pos-2", "UrbanPiper", os.getenv("URBANPIPER_POS_API_KEY") or f"pos-{secrets.token_hex(12)}", "urbanpiper", None),
+            ("pos-3", "SlickPOS", os.getenv("SLICKPOS_POS_API_KEY") or f"pos-{secrets.token_hex(12)}", "slickpos", None),
+            ("pos-4", "ShopVerse", os.getenv("SHOPVERSE_POS_API_KEY") or f"pos-{secrets.token_hex(12)}", "shopverse", None)
         ]
         for pid, name, key, fmt, wh in defaults:
             cursor.execute(q_pos_check, (name,))
@@ -241,9 +245,8 @@ def init_db():
             if is_postgres:
                 conn.commit()
             if cnt == 0:
-                cursor.execute(q_pos_insert, (pid, name, key, fmt, wh, datetime.datetime.utcnow().isoformat()))
-                if is_postgres:
-                    conn.commit()
+                cursor.execute(q_pos_insert, (pid, name, key, fmt, wh, datetime.datetime.now(datetime.timezone.utc).isoformat()))
+                conn.commit()
                 print(f"[Database] POS Company '{name}' seeded successfully!")
     except Exception as e:
         print(f"Error seeding POS companies: {e}")
@@ -282,7 +285,9 @@ def execute_query(query: str, params: tuple = (), commit: bool = False, conn = N
         conn.close()
     return result
 
-def create_draft(business_name: str, defaults: Dict[str, Any], files: List[Dict[str, Any]], created_by: str = "namankshetri2@gmail.com", pos_company_id: Optional[str] = None, conn = None) -> str:
+def create_draft(business_name: str, defaults: Dict[str, Any], files: List[Dict[str, Any]], created_by: Optional[str] = None, pos_company_id: Optional[str] = None, conn = None) -> str:
+    if not created_by:
+        created_by = os.getenv("SUPER_ADMIN_EMAIL", "admin@menuninja.local").strip().lower()
     draft_id = uuid.uuid4().hex[:12]
     now = datetime.datetime.now().isoformat()
     execute_query(
@@ -396,6 +401,13 @@ def update_draft_item(draft_id: str, item_id: str, item: Dict[str, Any], user: s
             
         if changes:
             log_audit(draft_id, "UPDATE_ITEM", f"Updated product '{new_name}' ({item_id}): " + ", ".join(changes), user, conn=conn)
+
+def delete_draft_item(draft_id: str, item_id: str, user: str = "Human Reviewer", conn = None):
+    old_rows = execute_query("SELECT product_name FROM draft_items WHERE id = ? AND draft_id = ?", (item_id, draft_id), conn=conn)
+    execute_query("DELETE FROM draft_items WHERE id = ? AND draft_id = ?", (item_id, draft_id), commit=True, conn=conn)
+    if old_rows:
+        log_audit(draft_id, "DELETE_ITEM", f"Deleted product '{old_rows[0][0]}' ({item_id})", user=user, conn=conn)
+
 
 def get_draft(draft_id: str, conn = None) -> Optional[Dict[str, Any]]:
     rows = execute_query("SELECT id, business_name, created_at, updated_at, defaults, files, status, created_by, pos_company_id FROM drafts WHERE id = ?", (draft_id,), conn=conn)
@@ -579,7 +591,8 @@ def get_all_users() -> List[Dict[str, Any]]:
 
 
 def delete_user(email: str):
-    execute_query("DELETE FROM users WHERE LOWER(email) = LOWER(?) AND LOWER(email) != 'namankshetri2@gmail.com'", (email.strip().lower(),), commit=True)
+    super_admin_email = os.getenv("SUPER_ADMIN_EMAIL", "admin@menuninja.local").strip().lower()
+    execute_query("DELETE FROM users WHERE LOWER(email) = LOWER(?) AND LOWER(email) != ?", (email.strip().lower(), super_admin_email), commit=True)
 
 
 def update_user_allowed(email: str, is_allowed: bool):
