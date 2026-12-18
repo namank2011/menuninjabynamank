@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -54,6 +55,38 @@ class TestMenuNinjaFixes(unittest.TestCase):
 
     def test_gemini_default_model_is_valid(self):
         self.assertEqual(ollama_client.GEMINI_MODEL, "gemini-2.5-flash")
+
+    def test_custom_gemini_model_is_used_first(self):
+        called_urls = []
+
+        def fake_post(url, json=None, headers=None, timeout=60):
+            called_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            resp.json.return_value = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"currency":"INR","document_notes":[],"items":[{"category":"Starters","product_name":"Soup","description":"","dietary_tag":"veg","confidence":0.95,"source_text":"Soup 90","variations":[{"name":"","price":90,"listing_price":90}]}]}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+            return resp
+
+        with patch.object(ollama_client.requests, "post", side_effect=fake_post):
+            ext = ollama_client.extract_from_text_with_gemini(
+                "Soup 90",
+                api_key="test-key",
+                model="gemini-2.5-pro",
+            )
+        self.assertEqual(len(ext.items), 1)
+        self.assertTrue(called_urls[0].startswith("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"))
 
     def test_webhook_validation_blocks_localhost_and_private_ips(self):
         self.assertEqual(

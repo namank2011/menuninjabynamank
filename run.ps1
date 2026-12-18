@@ -3,7 +3,7 @@ Write-Host "            QUICKMENU AGENT BOOTSTRAPPER          " -ForegroundColor
 Write-Host "==================================================" -ForegroundColor Cyan
 
 # Check virtual environment
-$venvPath = "C:\Users\Amonex\QuickMenuAgent\.venv"
+$venvPath = Join-Path $PSScriptRoot ".venv"
 if (-not (Test-Path $venvPath)) {
     Write-Error "Virtual environment not found at $venvPath. Please run setup first."
     Exit 1

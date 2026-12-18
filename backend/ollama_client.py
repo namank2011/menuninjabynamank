@@ -291,12 +291,24 @@ def parse_loose_menu_extraction(parsed: Any) -> MenuExtraction:
     )
 
 
-def _post_to_gemini(url: str, payload: Dict[str, Any], headers: Dict[str, str], timeout: int = 60) -> requests.Response:
+def _resolve_gemini_model(model: Optional[str] = None) -> str:
+    cleaned = (model or "").strip()
+    return cleaned or os.getenv("GEMINI_MODEL") or GEMINI_MODEL
+
+
+def _post_to_gemini(
+    url: str,
+    payload: Dict[str, Any],
+    headers: Dict[str, str],
+    timeout: int = 60,
+    model: Optional[str] = None,
+) -> requests.Response:
     import time
-    import re
-    
-    # List of models to try in sequence on quota/rate limit/error failures
-    model_rotation = list(dict.fromkeys([GEMINI_MODEL, *GEMINI_FALLBACK_MODELS]))
+
+    # Prefer the explicitly requested model (or URL model), then rotate through fallbacks
+    url_model_match = re.search(r"/models/([^:/?]+)", url)
+    primary_model = (model or "").strip() or (url_model_match.group(1) if url_model_match else "") or GEMINI_MODEL
+    model_rotation = list(dict.fromkeys([primary_model, *GEMINI_FALLBACK_MODELS]))
     
     # Extract API key from the url
     key_match = re.search(r"key=([^&]+)", url)
@@ -350,11 +362,18 @@ def _post_to_gemini(url: str, payload: Dict[str, Any], headers: Dict[str, str], 
     return requests.post(url, json=payload, headers=headers, timeout=timeout)
 
 
-def extract_from_text_with_ollama(text: str, model: Optional[str] = None, api_key: Optional[str] = None, bypass_to_gemini: bool = True) -> MenuExtraction:
+def extract_from_text_with_ollama(
+    text: str,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    bypass_to_gemini: bool = True,
+    gemini_model: Optional[str] = None,
+) -> MenuExtraction:
     active_key = (api_key or GEMINI_API_KEY) if bypass_to_gemini else None
     prompt_with_mem = _get_prompt_with_memory()
     if active_key:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={active_key}"
+        selected_model = _resolve_gemini_model(gemini_model)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_model}:generateContent?key={active_key}"
         prompt_text = f"{SYSTEM_PROMPT}\n\n{prompt_with_mem}\n\nINPUT TEXT:\n{text[:50000]}"
         payload = {
             "contents": [{
@@ -366,7 +385,7 @@ def extract_from_text_with_ollama(text: str, model: Optional[str] = None, api_ke
             }
         }
         headers = {"Content-Type": "application/json"}
-        response = _post_to_gemini(url, payload, headers, timeout=60)
+        response = _post_to_gemini(url, payload, headers, timeout=60, model=selected_model)
         res_data = response.json()
         try:
             raw = res_data["candidates"][0]["content"]["parts"][0]["text"]
@@ -392,14 +411,21 @@ def extract_from_text_with_ollama(text: str, model: Optional[str] = None, api_ke
     return parse_loose_menu_extraction(parsed)
 
 
-def extract_from_image_with_ollama(image_path: str | Path, model: Optional[str] = None, api_key: Optional[str] = None, bypass_to_gemini: bool = True) -> MenuExtraction:
+def extract_from_image_with_ollama(
+    image_path: str | Path,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    bypass_to_gemini: bool = True,
+    gemini_model: Optional[str] = None,
+) -> MenuExtraction:
     image_bytes = Path(image_path).read_bytes()
     encoded = base64.b64encode(image_bytes).decode("utf-8")
 
     active_key = (api_key or GEMINI_API_KEY) if bypass_to_gemini else None
     prompt_with_mem = _get_prompt_with_memory()
     if active_key:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={active_key}"
+        selected_model = _resolve_gemini_model(gemini_model)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_model}:generateContent?key={active_key}"
         prompt_text = f"{SYSTEM_PROMPT}\n\n{prompt_with_mem}"
         payload = {
             "contents": [{
@@ -419,7 +445,7 @@ def extract_from_image_with_ollama(image_path: str | Path, model: Optional[str] 
             }
         }
         headers = {"Content-Type": "application/json"}
-        response = _post_to_gemini(url, payload, headers, timeout=60)
+        response = _post_to_gemini(url, payload, headers, timeout=60, model=selected_model)
         res_data = response.json()
         try:
             raw = res_data["candidates"][0]["content"]["parts"][0]["text"]
@@ -446,12 +472,13 @@ def extract_from_image_with_ollama(image_path: str | Path, model: Optional[str] 
     return parse_loose_menu_extraction(parsed)
 
 
-def extract_from_text_with_gemini(text: str, api_key: Optional[str] = None) -> MenuExtraction:
+def extract_from_text_with_gemini(text: str, api_key: Optional[str] = None, model: Optional[str] = None) -> MenuExtraction:
     active_key = api_key or os.getenv("GEMINI_API_KEY") or GEMINI_API_KEY
     if not active_key:
         raise ValueError("GEMINI_API_KEY is not set in the environment or .env file.")
         
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={active_key}"
+    selected_model = _resolve_gemini_model(model)
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_model}:generateContent?key={active_key}"
     prompt_with_mem = _get_prompt_with_memory()
     prompt_text = f"{SYSTEM_PROMPT}\n\n{prompt_with_mem}\n\nINPUT TEXT:\n{text}"
     
@@ -469,7 +496,7 @@ def extract_from_text_with_gemini(text: str, api_key: Optional[str] = None) -> M
     }
     
     headers = {"Content-Type": "application/json"}
-    response = _post_to_gemini(url, payload, headers, timeout=120)
+    response = _post_to_gemini(url, payload, headers, timeout=120, model=selected_model)
     res_data = response.json()
     try:
         raw = res_data["candidates"][0]["content"]["parts"][0]["text"]
@@ -480,12 +507,13 @@ def extract_from_text_with_gemini(text: str, api_key: Optional[str] = None) -> M
     return parse_loose_menu_extraction(parsed)
 
 
-def extract_from_images_with_gemini(image_paths: List[str | Path], api_key: Optional[str] = None) -> MenuExtraction:
+def extract_from_images_with_gemini(image_paths: List[str | Path], api_key: Optional[str] = None, model: Optional[str] = None) -> MenuExtraction:
     active_key = api_key or os.getenv("GEMINI_API_KEY") or GEMINI_API_KEY
     if not active_key:
         raise ValueError("GEMINI_API_KEY is not set in the environment or .env file.")
         
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={active_key}"
+    selected_model = _resolve_gemini_model(model)
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_model}:generateContent?key={active_key}"
     prompt_with_mem = _get_prompt_with_memory()
     prompt_text = f"{SYSTEM_PROMPT}\n\n{prompt_with_mem}"
     
@@ -514,7 +542,7 @@ def extract_from_images_with_gemini(image_paths: List[str | Path], api_key: Opti
     }
     
     headers = {"Content-Type": "application/json"}
-    response = _post_to_gemini(url, payload, headers, timeout=120)
+    response = _post_to_gemini(url, payload, headers, timeout=120, model=selected_model)
     res_data = response.json()
     try:
         raw = res_data["candidates"][0]["content"]["parts"][0]["text"]

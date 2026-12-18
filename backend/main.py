@@ -359,7 +359,9 @@ async def extract_menu(
     menu_file: UploadFile = File(...),
     template_file: Optional[UploadFile] = File(None),
     default_template: bool = Form(False),
-    extraction_engine: str = Form("auto")
+    extraction_engine: str = Form("auto"),
+    gemini_model: Optional[str] = Form(None),
+    x_gemini_model: Optional[str] = Header(None, alias="X-Gemini-Model"),
 ):
     run_id = uuid.uuid4().hex[:10]
     safe_menu_name = Path(menu_file.filename or "menu").name
@@ -389,7 +391,8 @@ async def extract_menu(
     review_path = OUTPUT_DIR / f"bulk_upload_review_{run_id}.json"
 
     try:
-        extraction = extract_menu_from_file(input_path, engine=extraction_engine)
+        selected_gemini_model = (gemini_model or x_gemini_model or "").strip() or None
+        extraction = extract_menu_from_file(input_path, engine=extraction_engine, gemini_model=selected_gemini_model)
         result = write_bulk_upload_excel(template_path, extraction, output_path, review_path)
         return {
             "status": "success",
@@ -488,8 +491,17 @@ async def execute_extraction_pipeline(
     direct_approve: bool,
     x_gemini_api_key: Optional[str],
     created_by: str,
-    pos_company_id: Optional[str] = None
+    pos_company_id: Optional[str] = None,
+    gemini_model: Optional[str] = None,
 ) -> Any:
+    selected_gemini_model = (gemini_model or "").strip() or None
+    if extraction_engine.strip().lower() == "gemini" and not selected_gemini_model:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Please select a Gemini model before running Gemini extraction."}
+        )
+    if selected_gemini_model:
+        defaults_dict["geminiModel"] = selected_gemini_model
     # Save template
     run_id = uuid.uuid4().hex[:10]
     if default_template:
@@ -528,6 +540,7 @@ async def execute_extraction_pipeline(
             "path": str(file_path),
             "size": file_path.stat().st_size,
             "engine": extraction_engine,
+            "geminiModel": selected_gemini_model,
             "timeSeconds": 0.0
         }
         saved_files.append(file_info)
@@ -568,7 +581,7 @@ async def execute_extraction_pipeline(
                 _compress_image_for_vision(path, comp_path)
                 temp_paths.append(comp_path)
                 
-            extraction = extract_from_images_with_gemini(temp_paths, api_key=gemini_key)
+            extraction = extract_from_images_with_gemini(temp_paths, api_key=gemini_key, model=selected_gemini_model)
             from file_extractors import apply_learned_corrections_to_extraction
             extraction = apply_learned_corrections_to_extraction(extraction)
             execution_seconds = time.time() - start_time
@@ -641,7 +654,12 @@ async def execute_extraction_pipeline(
             import time
             start = time.time()
             try:
-                ext = extract_menu_from_file(f_path, engine=extraction_engine, api_key=x_gemini_api_key)
+                ext = extract_menu_from_file(
+                    f_path,
+                    engine=extraction_engine,
+                    api_key=x_gemini_api_key,
+                    gemini_model=selected_gemini_model,
+                )
                 duration = time.time() - start
                 return (menu_f, f_path, f_info, ext, duration, None)
             except Exception as ex:
@@ -919,8 +937,10 @@ async def create_new_draft(
     default_dietary: str = Form(""),
     direct_approve: bool = Form(False),
     extraction_engine: str = Form("auto"),
+    gemini_model: Optional[str] = Form(None),
     pos_company_id: Optional[str] = Form(None),
     x_gemini_api_key: Optional[str] = Header(None, alias="X-Gemini-API-Key"),
+    x_gemini_model: Optional[str] = Header(None, alias="X-Gemini-Model"),
     user=Depends(get_current_user)
 ):
     defaults_dict = {
@@ -944,7 +964,8 @@ async def create_new_draft(
         direct_approve=direct_approve,
         x_gemini_api_key=x_gemini_api_key,
         created_by=user["email"],
-        pos_company_id=pos_company_id
+        pos_company_id=pos_company_id,
+        gemini_model=(gemini_model or x_gemini_model),
     )
 
 
@@ -1008,6 +1029,7 @@ async def pos_extract_menu(
     api_key: Optional[str] = Query(None),
     x_pos_api_key: Optional[str] = Header(None, alias="X-POS-API-Key"),
     extraction_engine: str = Form("auto"),
+    gemini_model: Optional[str] = Form(None),
     direct_approve: bool = Form(True),
     tax_category: str = Form("Services"),
     tax_type: str = Form("GST"),
@@ -1016,7 +1038,8 @@ async def pos_extract_menu(
     default_dietary: str = Form(""),
     station: str = Form("Kitchen"),
     preparation_time: str = Form(""),
-    x_gemini_api_key: Optional[str] = Header(None, alias="X-Gemini-API-Key")
+    x_gemini_api_key: Optional[str] = Header(None, alias="X-Gemini-API-Key"),
+    x_gemini_model: Optional[str] = Header(None, alias="X-Gemini-Model"),
 ):
     key = x_pos_api_key or api_key
     if not key:
@@ -1049,7 +1072,8 @@ async def pos_extract_menu(
         direct_approve=direct_approve,
         x_gemini_api_key=x_gemini_api_key,
         created_by=f"POS: {pos_company['company_name']}",
-        pos_company_id=pos_company["id"]
+        pos_company_id=pos_company["id"],
+        gemini_model=(gemini_model or x_gemini_model),
     )
 
 def _is_item_changed(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
@@ -1229,6 +1253,7 @@ def generate_batch_descriptions(
     draft_id: str, 
     payload: Dict[str, Any] = Body(...),
     x_gemini_api_key: Optional[str] = Header(None, alias="X-Gemini-API-Key"),
+    x_gemini_model: Optional[str] = Header(None, alias="X-Gemini-Model"),
     user=Depends(get_current_user)
 ):
     item_ids = payload.get("itemIds", [])
@@ -1253,6 +1278,12 @@ def generate_batch_descriptions(
         return {"status": "success", "updated": 0}
         
     gemini_key = x_gemini_api_key or os.getenv("GEMINI_API_KEY")
+    selected_gemini_model = (
+        str(payload.get("geminiModel") or "").strip()
+        or (x_gemini_model or "").strip()
+        or str(draft.get("defaults", {}).get("geminiModel") or "").strip()
+        or GEMINI_MODEL
+    )
     descriptions_map = {}
     
     # 1. Try batch extraction via Gemini if key is active
@@ -1287,8 +1318,7 @@ def generate_batch_descriptions(
                     "required": ["descriptions"]
                 }
                 
-                from ollama_client import GEMINI_MODEL
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={gemini_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_gemini_model}:generateContent?key={gemini_key}"
                 post_payload = {
                     "contents": [{
                         "parts": [{"text": prompt}]
@@ -1301,7 +1331,7 @@ def generate_batch_descriptions(
                 }
                 
                 from ollama_client import _post_to_gemini
-                r = _post_to_gemini(url, post_payload, {"Content-Type": "application/json"}, timeout=60)
+                r = _post_to_gemini(url, post_payload, {"Content-Type": "application/json"}, timeout=60, model=selected_gemini_model)
                 r.raise_for_status()
                 res_data = r.json()
                 raw_text = res_data["candidates"][0]["content"]["parts"][0]["text"].strip()
@@ -1321,14 +1351,14 @@ def generate_batch_descriptions(
             desc_prompt = f"Write a short, delicious, 1-sentence description (maximum 15 words) for the restaurant dish: '{item['productName']}'. Return ONLY the direct description sentence, do not add introductory phrases or quotes."
             try:
                 if gemini_key:
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={gemini_key}"
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_gemini_model}:generateContent?key={gemini_key}"
                     headers = {"Content-Type": "application/json"}
                     post_payload = {
                         "contents": [{
                             "parts": [{"text": desc_prompt}]
                         }]
                     }
-                    r = _post_to_gemini(url, post_payload, headers, timeout=20)
+                    r = _post_to_gemini(url, post_payload, headers, timeout=20, model=selected_gemini_model)
                     r.raise_for_status()
                     res_data = r.json()
                     ai_desc = res_data["candidates"][0]["content"]["parts"][0]["text"].strip().replace('"', '')
@@ -1568,8 +1598,8 @@ def index():
 # Mount static frontend directory
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR / "static")), name="static")
 
-def run_cli(input_file: str, template: str, output: str, review: Optional[str] = None):
-    extraction = extract_menu_from_file(input_file)
+def run_cli(input_file: str, template: str, output: str, review: Optional[str] = None, gemini_model: Optional[str] = None):
+    extraction = extract_menu_from_file(input_file, gemini_model=gemini_model)
     result = write_bulk_upload_excel(template, extraction, output, review)
     print("Done")
     print(f"Items written: {result['total_items_written']}")
@@ -1584,5 +1614,6 @@ if __name__ == "__main__":
     parser.add_argument("--template", required=True, help="Bulk upload template XLSX path")
     parser.add_argument("--output", required=True, help="Output XLSX path")
     parser.add_argument("--review", default=None, help="Optional review JSON path")
+    parser.add_argument("--gemini-model", default=None, help="Optional Gemini model ID (e.g. gemini-2.5-flash)")
     args = parser.parse_args()
-    run_cli(args.input, args.template, args.output, args.review)
+    run_cli(args.input, args.template, args.output, args.review, gemini_model=args.gemini_model)

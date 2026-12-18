@@ -28,7 +28,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Initial load
     initUploadEvents();
     loadSavedSettings();
+    toggleGeminiModelSelector();
     checkAuthentication();
+    refreshOllamaStatus();
     const searchInput = document.getElementById('stage1-search');
     if (searchInput) {
         searchInput.value = '';
@@ -83,6 +85,14 @@ function clearUploadForm() {
     document.getElementById('chk-use-default-template').checked = true;
     document.getElementById('template-upload-zone').style.display = 'none';
     document.getElementById('template-file-input').value = '';
+    const modelSelect = document.getElementById('form-gemini-model');
+    const customInput = document.getElementById('form-gemini-model-custom');
+    if (modelSelect) modelSelect.value = '';
+    if (customInput) {
+        customInput.value = '';
+        customInput.style.display = 'none';
+    }
+    toggleGeminiModelSelector();
     updateExtractionBtnState();
 }
 
@@ -179,14 +189,50 @@ function toggleTemplateUpload(chk) {
     updateExtractionBtnState();
 }
 
+function getSelectedGeminiModel() {
+    const modelSelect = document.getElementById('form-gemini-model');
+    if (!modelSelect) return '';
+    if (modelSelect.value === '__custom__') {
+        const customInput = document.getElementById('form-gemini-model-custom');
+        return customInput ? customInput.value.trim() : '';
+    }
+    return modelSelect.value.trim();
+}
+
+function toggleGeminiModelSelector() {
+    const engineSelect = document.getElementById('form-extraction-engine');
+    const group = document.getElementById('gemini-model-group');
+    if (!engineSelect || !group) return;
+    group.style.display = engineSelect.value === 'gemini' ? 'flex' : 'none';
+}
+
+function onGeminiModelChange() {
+    const modelSelect = document.getElementById('form-gemini-model');
+    const customInput = document.getElementById('form-gemini-model-custom');
+    if (modelSelect && customInput) {
+        if (modelSelect.value === '__custom__') {
+            customInput.style.display = 'block';
+            customInput.focus();
+        } else {
+            customInput.style.display = 'none';
+        }
+    }
+    updateExtractionBtnState();
+}
+
 function updateExtractionBtnState() {
     const businessName = document.getElementById('form-business-name').value.trim();
     const useDefault = document.getElementById('chk-use-default-template').checked;
+    const engineSelect = document.getElementById('form-extraction-engine');
+    const engine = engineSelect ? engineSelect.value : 'gemini';
     const btn = document.getElementById('start-extraction-btn');
     const quickBtn = document.getElementById('quick-export-btn');
 
     let disabled = !(businessName && uploadedFiles.length > 0);
     if (!useDefault && !templateFile) {
+        disabled = true;
+    }
+    if (engine === 'gemini' && !getSelectedGeminiModel()) {
         disabled = true;
     }
 
@@ -200,6 +246,13 @@ document.getElementById('form-business-name').addEventListener('input', updateEx
 // ----------------- FETCHING AND TRIGGERING FLOWS -----------------
 
 async function triggerExtraction(directApprove = false) {
+    const engine = document.getElementById('form-extraction-engine').value;
+    const selectedGeminiModel = engine === 'gemini' ? getSelectedGeminiModel() : '';
+    if (engine === 'gemini' && !selectedGeminiModel) {
+        showToast('Please select a Gemini model before starting extraction.', 'error');
+        return;
+    }
+
     const btn = directApprove ? document.getElementById('quick-export-btn') : document.getElementById('start-extraction-btn');
     const originalHtml = btn.innerHTML;
 
@@ -233,13 +286,18 @@ async function triggerExtraction(directApprove = false) {
         formData.append('preparation_time', document.getElementById('form-prep-time').value.trim());
         formData.append('default_dietary', document.getElementById('form-dietary').value);
         formData.append('direct_approve', directApprove);
-        formData.append('extraction_engine', document.getElementById('form-extraction-engine').value);
-
+        formData.append('extraction_engine', engine);
+        if (selectedGeminiModel) {
+            formData.append('gemini_model', selectedGeminiModel);
+        }
 
         const headers = {};
         const apiKey = localStorage.getItem("gemini_api_key");
         if (apiKey) {
             headers['X-Gemini-API-Key'] = apiKey;
+        }
+        if (selectedGeminiModel) {
+            headers['X-Gemini-Model'] = selectedGeminiModel;
         }
         const response = await fetch('/api/drafts', {
             method: 'POST',
@@ -350,7 +408,7 @@ async function loadDraft(draftId) {
                     if (f.engine && f.timeSeconds !== undefined) {
                         let engLabel = f.engine;
                         if (f.engine === 'auto') engLabel = 'Auto Detect';
-                        else if (f.engine === 'gemini') engLabel = 'Gemini Cloud';
+                        else if (f.engine === 'gemini') engLabel = f.geminiModel ? `Gemini (${f.geminiModel})` : 'Gemini Cloud';
                         else if (f.engine === 'ollama') engLabel = 'Ollama Local';
                         else if (f.engine === 'heuristics') engLabel = 'Heuristics (Offline)';
 
@@ -1217,13 +1275,21 @@ async function generateSingleDescription() {
     try {
         const headers = { 'Content-Type': 'application/json' };
         const apiKey = localStorage.getItem("gemini_api_key");
+        const draftGeminiModel = currentDraft && currentDraft.defaults ? currentDraft.defaults.geminiModel : '';
         if (apiKey) {
             headers['X-Gemini-API-Key'] = apiKey;
+        }
+        if (draftGeminiModel) {
+            headers['X-Gemini-Model'] = draftGeminiModel;
         }
         const response = await fetch(`/api/drafts/${currentDraftId}/generate-descriptions`, {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify({ itemIds: [selectedItemId], overwrite: overwrite })
+            body: JSON.stringify({
+                itemIds: [selectedItemId],
+                overwrite: overwrite,
+                geminiModel: draftGeminiModel || undefined,
+            })
         });
 
         const res = await response.json();
@@ -1300,13 +1366,21 @@ async function triggerBulkAIDescriptions() {
     try {
         const headers = { 'Content-Type': 'application/json' };
         const apiKey = localStorage.getItem("gemini_api_key");
+        const draftGeminiModel = currentDraft && currentDraft.defaults ? currentDraft.defaults.geminiModel : '';
         if (apiKey) {
             headers['X-Gemini-API-Key'] = apiKey;
+        }
+        if (draftGeminiModel) {
+            headers['X-Gemini-Model'] = draftGeminiModel;
         }
         const response = await fetch(`/api/drafts/${currentDraftId}/generate-descriptions`, {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify({ itemIds, overwrite })
+            body: JSON.stringify({
+                itemIds,
+                overwrite,
+                geminiModel: draftGeminiModel || undefined,
+            })
         });
         const res = await response.json();
         if (response.ok) {
@@ -1571,6 +1645,30 @@ function loadSavedSettings() {
     const input = document.getElementById("settings-gemini-key");
     if (input) {
         input.value = key;
+    }
+}
+
+async function refreshOllamaStatus() {
+    const dot = document.getElementById('ollama-status-dot');
+    const lbl = document.getElementById('ollama-status-label');
+    if (!dot || !lbl) return;
+    try {
+        const res = await fetch('/api/health');
+        if (!res.ok) throw new Error('Health check failed');
+        const data = await res.json();
+        if (data.ollama_online) {
+            dot.classList.remove('offline');
+            dot.classList.add('online');
+            lbl.textContent = 'Ollama: Online';
+        } else {
+            dot.classList.remove('online');
+            dot.classList.add('offline');
+            lbl.textContent = 'Ollama: Offline';
+        }
+    } catch (e) {
+        dot.classList.remove('online');
+        dot.classList.add('offline');
+        lbl.textContent = 'Ollama: Unknown';
     }
 }
 

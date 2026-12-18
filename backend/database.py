@@ -215,6 +215,8 @@ def init_db():
             cursor.execute(q_insert, (super_admin_email, "super_admin", hashed, datetime.datetime.now().isoformat()))
             conn.commit()
             print("[Database] Super admin user successfully initialized.")
+            if not super_admin_password and os.getenv("ENABLE_AUTH", "false").strip().lower() in ("1", "true", "yes", "on"):
+                print(f"[Database] WARNING: ENABLE_AUTH=true but SUPER_ADMIN_PASSWORD is empty; '{super_admin_email}' cannot sign in with a password until configured.")
     except Exception as e:
         print(f"Error initializing super admin or user check: {e}")
         try:

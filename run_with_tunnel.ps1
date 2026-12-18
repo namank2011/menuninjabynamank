@@ -2,7 +2,7 @@ Write-Host "==================================================" -ForegroundColor
 Write-Host "     QUICKMENU AI BOOTSTRAPPER WITH PUBLIC TUNNEL   " -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
-$venvPath = "C:\Users\Amonex\QuickMenuAgent\.venv"
+$venvPath = Join-Path $PSScriptRoot ".venv"
 if (-not (Test-Path $venvPath)) {
     Write-Error "Virtual environment not found. Please activate your environment first."
     Exit 1

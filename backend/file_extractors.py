@@ -865,7 +865,12 @@ def extract_text_from_image_via_ocr(image_path: Path) -> str:
     return ""
 
 
-def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key: Optional[str] = None) -> MenuExtraction:
+def _extract_menu_from_file_raw(
+    path: str | Path,
+    engine: str = "auto",
+    api_key: Optional[str] = None,
+    gemini_model: Optional[str] = None,
+) -> MenuExtraction:
     path = Path(path)
     suffix = path.suffix.lower()
     engine = str(engine).lower().strip()
@@ -914,7 +919,7 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
             if use_gemini:
                 print("Force/Auto Gemini vision model for image extraction...")
                 try:
-                    return extract_from_images_with_gemini([temp_path], api_key=gemini_key)
+                    return extract_from_images_with_gemini([temp_path], api_key=gemini_key, model=gemini_model)
                 except Exception as e:
                     if engine == "gemini":
                         print(f"Forced Gemini extraction failed (429/quota/network): {e}. Gracefully falling back to local Heuristics OCR...")
@@ -927,7 +932,12 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
             if use_ollama:
                 print("Force/Auto Ollama vision model for image extraction...")
                 try:
-                    return extract_from_image_with_ollama(temp_path, api_key=gemini_key, bypass_to_gemini=(engine != "ollama"))
+                    return extract_from_image_with_ollama(
+                        temp_path,
+                        api_key=gemini_key,
+                        bypass_to_gemini=(engine != "ollama"),
+                        gemini_model=gemini_model,
+                    )
                 except Exception as e:
                     if engine == "ollama":
                         print(f"Forced Ollama extraction failed: {e}. Gracefully falling back to local Heuristics OCR...")
@@ -982,7 +992,7 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
             if use_gemini:
                 try:
                     print("Using Gemini for text PDF extraction...")
-                    return extract_from_text_with_gemini(text, api_key=gemini_key)
+                    return extract_from_text_with_gemini(text, api_key=gemini_key, model=gemini_model)
                 except Exception as e:
                     if engine == "gemini":
                         print(f"Forced Gemini text extraction failed: {e}. Gracefully falling back to local Heuristics...")
@@ -997,7 +1007,12 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
                     chunks = _chunk_text_by_lines(text, max_chars=3000)[:3]
                     with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(chunks), 3)) as executor:
                         extractions = list(executor.map(
-                            lambda chk: extract_from_text_with_ollama(chk, api_key=gemini_key, bypass_to_gemini=(engine != "ollama")),
+                            lambda chk: extract_from_text_with_ollama(
+                                chk,
+                                api_key=gemini_key,
+                                bypass_to_gemini=(engine != "ollama"),
+                                gemini_model=gemini_model,
+                            ),
                             chunks
                         ))
                     return merge_extractions(extractions)
@@ -1027,7 +1042,7 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
                 if use_gemini:
                     try:
                         print("Using Gemini for scanned PDF vision extraction...")
-                        return extract_from_images_with_gemini(image_paths, api_key=gemini_key)
+                        return extract_from_images_with_gemini(image_paths, api_key=gemini_key, model=gemini_model)
                     except Exception as e:
                         if engine == "gemini":
                             print(f"Forced Gemini scanned PDF extraction failed: {e}. Gracefully falling back to local OCR + Heuristics...")
@@ -1041,7 +1056,12 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
                         print("Using Ollama for scanned PDF vision extraction...")
                         with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(image_paths), 3)) as executor:
                             extractions = list(executor.map(
-                                lambda img_path: extract_from_image_with_ollama(img_path, api_key=gemini_key, bypass_to_gemini=(engine != "ollama")),
+                                lambda img_path: extract_from_image_with_ollama(
+                                    img_path,
+                                    api_key=gemini_key,
+                                    bypass_to_gemini=(engine != "ollama"),
+                                    gemini_model=gemini_model,
+                                ),
                                 image_paths[:3]
                             ))
                         return merge_extractions(extractions)
@@ -1098,7 +1118,7 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
     if use_gemini:
         try:
             print("Using Gemini for Word/Text document extraction...")
-            return extract_from_text_with_gemini(text, api_key=gemini_key)
+            return extract_from_text_with_gemini(text, api_key=gemini_key, model=gemini_model)
         except Exception as e:
             if engine == "gemini":
                 print(f"Forced Gemini Word/Text extraction failed: {e}. Gracefully falling back to local Heuristics...")
@@ -1111,7 +1131,15 @@ def _extract_menu_from_file_raw(path: str | Path, engine: str = "auto", api_key:
         try:
             print("Using Ollama for Word/Text document extraction...")
             chunks = _chunk_text_by_lines(text, max_chars=3000)[:3]
-            extractions = [extract_from_text_with_ollama(chunk, api_key=gemini_key, bypass_to_gemini=(engine != "ollama")) for chunk in chunks]
+            extractions = [
+                extract_from_text_with_ollama(
+                    chunk,
+                    api_key=gemini_key,
+                    bypass_to_gemini=(engine != "ollama"),
+                    gemini_model=gemini_model,
+                )
+                for chunk in chunks
+            ]
             return merge_extractions(extractions)
         except Exception as e:
             if engine == "ollama":
@@ -1237,9 +1265,14 @@ def _ground_text_extraction(extraction: MenuExtraction, source_text: str) -> Men
     return extraction
 
 
-def extract_menu_from_file(path: str | Path, engine: str = "auto", api_key: Optional[str] = None) -> MenuExtraction:
+def extract_menu_from_file(
+    path: str | Path,
+    engine: str = "auto",
+    api_key: Optional[str] = None,
+    gemini_model: Optional[str] = None,
+) -> MenuExtraction:
     path = Path(path)
-    extraction = _extract_menu_from_file_raw(path, engine, api_key)
+    extraction = _extract_menu_from_file_raw(path, engine, api_key, gemini_model=gemini_model)
     suffix = path.suffix.lower()
     if suffix in {".txt", ".csv", ".docx", ".doc", ".pdf"}:
         source_text = extract_plain_text_from_file(path)

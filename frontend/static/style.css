@@ -315,6 +315,10 @@ body::after {
     box-shadow: 0 0 8px var(--success-glow);
 }
 
+.status-dot.offline {
+    background: var(--text-muted);
+}
+
 /* Workspace main content */
 .workspace {
     display: flex;
