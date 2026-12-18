@@ -279,18 +279,35 @@
                                 </select>
                             </div>
                             <div class="form-group" id="gemini-model-group">
-                                <label for="form-gemini-model">Gemini Model*</label>
+                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                                    <label for="form-gemini-model" style="margin: 0;">Gemini Model*</label>
+                                    <button type="button" class="secondary-btn btn-sm" id="btn-refresh-gemini-models"
+                                        onclick="loadGeminiModels(true)"
+                                        title="Fetch all available Gemini models from your API key"
+                                        style="padding: 2px 8px; font-size: 11px;">
+                                        <i class="fa-solid fa-rotate"></i> Refresh Models
+                                    </button>
+                                </div>
                                 <select id="form-gemini-model" onchange="onGeminiModelChange()"
                                     style="border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px; background-color: var(--card-bg); color: var(--text-main); font-family: inherit; font-size: 14px; outline: none; transition: border-color 0.2s; width: 100%;">
                                     <option value="" selected disabled>-- Select Gemini Model --</option>
-                                    <option value="gemini-2.5-flash">gemini-2.5-flash (Fast & Balanced)</option>
-                                    <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Lightweight / High Quota)</option>
-                                    <option value="gemini-2.5-pro">gemini-2.5-pro (Highest Accuracy)</option>
-                                    <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (gemini-4-hydrogen)</option>
+                                    <option value="gemini-4-neon">Gemini 4 Neon (gemini-4-neon)</option>
+                                    <option value="gemini-4-carbon">Gemini 4 Carbon (gemini-4-carbon)</option>
+                                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (gemini-3.8-flash)</option>
+                                    <option value="gemini-3.6-flash">Gemini 3.6 Flash (gemini-3.6-flash)</option>
+                                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite)</option>
+                                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (gemini-2.5-flash)</option>
+                                    <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash-Lite (gemini-2.5-flash-lite)</option>
+                                    <option value="gemini-2.5-pro">Gemini 2.5 Pro (gemini-2.5-pro)</option>
+                                    <option value="gemini-2.0-flash">Gemini 2.0 Flash (gemini-2.0-flash)</option>
                                     <option value="__custom__">Custom Model ID...</option>
                                 </select>
+                                <span id="gemini-models-hint" style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">
+                                    Includes Gemini 4 (Hydrogen, Neon, Carbon), 3.x, 2.5, 2.0, live API models, or any custom ID.
+                                </span>
                                 <input type="text" id="form-gemini-model-custom"
-                                    placeholder="Enter Gemini model ID (e.g. gemini-2.5-flash)"
+                                    placeholder="Enter any Gemini model ID (e.g. gemini-4-hydrogen)"
                                     style="display: none; margin-top: 8px;" oninput="updateExtractionBtnState()">
                             </div>
 

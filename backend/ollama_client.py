@@ -32,6 +32,81 @@ GEMINI_FALLBACK_MODELS = [
     if model.strip()
 ]
 
+BUILTIN_GEMINI_MODELS = [
+    {"id": "gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen"},
+    {"id": "gemini-4-neon", "displayName": "Gemini 4 Neon"},
+    {"id": "gemini-4-carbon", "displayName": "Gemini 4 Carbon"},
+    {"id": "gemini-3.8-flash", "displayName": "Gemini 3.8 Flash"},
+    {"id": "gemini-3.6-flash", "displayName": "Gemini 3.6 Flash"},
+    {"id": "gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash-Lite"},
+    {"id": "gemini-2.5-flash", "displayName": "Gemini 2.5 Flash"},
+    {"id": "gemini-2.5-flash-lite", "displayName": "Gemini 2.5 Flash-Lite"},
+    {"id": "gemini-2.5-pro", "displayName": "Gemini 2.5 Pro"},
+    {"id": "gemini-2.0-flash", "displayName": "Gemini 2.0 Flash"},
+]
+
+
+def list_gemini_models(api_key: Optional[str] = None) -> Dict[str, Any]:
+    """Return every generateContent-capable Gemini model from Google's API (when keyed) plus built-in catalog."""
+    active_key = (api_key or os.getenv("GEMINI_API_KEY") or GEMINI_API_KEY or "").strip()
+    models_by_id: Dict[str, Dict[str, Any]] = {}
+    source = "catalog"
+    live_error: Optional[str] = None
+
+    if active_key:
+        try:
+            page_token: Optional[str] = None
+            for _ in range(5):
+                params: Dict[str, Any] = {"key": active_key, "pageSize": 1000}
+                if page_token:
+                    params["pageToken"] = page_token
+                resp = requests.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    params=params,
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                for raw_model in payload.get("models", []):
+                    methods = raw_model.get("supportedGenerationMethods") or []
+                    if "generateContent" not in methods:
+                        continue
+                    raw_name = str(raw_model.get("name") or "")
+                    model_id = raw_name.removeprefix("models/").strip()
+                    if not model_id or "gemini" not in model_id.lower():
+                        continue
+                    models_by_id[model_id] = {
+                        "id": model_id,
+                        "displayName": raw_model.get("displayName") or model_id,
+                        "version": raw_model.get("version") or "",
+                        "source": "api",
+                    }
+                page_token = payload.get("nextPageToken")
+                if not page_token:
+                    break
+            if models_by_id:
+                source = "api+catalog"
+        except Exception as exc:
+            # Never expose API key in error details if requests includes URL query params
+            live_error = re.sub(r"key=[^&\s]+", "key=***", str(exc))
+
+    for entry in BUILTIN_GEMINI_MODELS:
+        mid = entry["id"]
+        if mid not in models_by_id:
+            models_by_id[mid] = {
+                "id": mid,
+                "displayName": entry["displayName"],
+                "version": "",
+                "source": "catalog",
+            }
+
+    return {
+        "source": source,
+        "hasApiKey": bool(active_key),
+        "error": live_error,
+        "models": list(models_by_id.values()),
+    }
+
 SYSTEM_PROMPT = """
 You are a highly skilled, multilingual restaurant menu extraction and layout analysis expert for Menu Ninja POS bulk upload.
 You must behave like an experienced human menu creator, deeply analyzing the complete menu layout, structural relationships, columns, headers, categories, sub-headers, items, prices, variations, descriptions, and dietary indicators.

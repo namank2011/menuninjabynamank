@@ -1687,7 +1687,83 @@ function saveSettings() {
     localStorage.setItem("gemini_api_key", key);
     showToast("Settings saved successfully!", 'success');
     toggleSettingsModal();
+    loadGeminiModels(false);
 }
+
+async function loadGeminiModels(showFeedback = false) {
+    const select = document.getElementById('form-gemini-model');
+    const hint = document.getElementById('gemini-models-hint');
+    if (!select) return;
+
+    const prevValue = select.value;
+    const headers = {};
+    const apiKey = localStorage.getItem("gemini_api_key");
+    if (apiKey) {
+        headers['X-Gemini-API-Key'] = apiKey;
+    }
+
+    try {
+        const res = await fetch('/api/gemini/models', { headers });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const models = Array.isArray(data.models) ? data.models : [];
+
+        if (models.length > 0) {
+            select.innerHTML = '';
+
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = '-- Select Gemini Model --';
+            placeholder.disabled = true;
+            placeholder.selected = true;
+            select.appendChild(placeholder);
+
+            models.forEach(m => {
+                const opt = document.createElement('option');
+                opt.value = m.id;
+                const label = m.displayName && m.displayName !== m.id
+                    ? `${m.displayName} (${m.id})`
+                    : m.id;
+                opt.textContent = m.source === 'api' ? `${label} [Live]` : label;
+                select.appendChild(opt);
+            });
+
+            const customOpt = document.createElement('option');
+            customOpt.value = '__custom__';
+            customOpt.textContent = 'Custom Model ID...';
+            select.appendChild(customOpt);
+
+            if (prevValue && Array.from(select.options).some(o => o.value === prevValue)) {
+                select.value = prevValue;
+            }
+            onGeminiModelChange();
+        }
+
+        if (hint) {
+            if (data.source === 'api+catalog') {
+                hint.textContent = `Loaded ${models.length} Gemini models (live from your API key + built-in catalog).`;
+            } else if (data.hasApiKey && data.error) {
+                hint.textContent = `Showing ${models.length} built-in models (live API list failed; Custom ID also supported).`;
+            } else {
+                hint.textContent = `Showing ${models.length} built-in models. Save an API key in Settings and click Refresh Models to load every model on your key.`;
+            }
+        }
+        if (showFeedback) {
+            showToast(
+                data.source === 'api+catalog'
+                    ? `Loaded ${models.length} Gemini models (live API + catalog).`
+                    : `Loaded ${models.length} built-in Gemini models.`,
+                'success'
+            );
+        }
+    } catch (e) {
+        if (showFeedback) {
+            showToast('Failed to refresh Gemini models: ' + e.message, 'error');
+        }
+    }
+}
+
+window.loadGeminiModels = loadGeminiModels;
 
 // ----------------- SECURITY & AUTHENTICATION FLOW -----------------
 let currentUser = null;
@@ -1732,6 +1808,8 @@ function onLoginSuccess(user) {
     // Settings button: admin only
     const settingsBtn = document.getElementById('btn-settings');
     if (settingsBtn) settingsBtn.style.display = isAdmin ? 'flex' : 'none';
+
+    loadGeminiModels(false);
 
     // Restore previous state if available
     const savedView = localStorage.getItem('menu_ninja_view');

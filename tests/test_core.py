@@ -88,6 +88,50 @@ class TestMenuNinjaFixes(unittest.TestCase):
         self.assertEqual(len(ext.items), 1)
         self.assertTrue(called_urls[0].startswith("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"))
 
+    def test_list_gemini_models_includes_hydrogen_and_merges_live_api(self):
+        # Catalog without API key includes Gemini 4 Hydrogen, Neon, Carbon, etc.
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            old_key = ollama_client.GEMINI_API_KEY
+            ollama_client.GEMINI_API_KEY = None
+            try:
+                catalog = ollama_client.list_gemini_models(api_key="")
+            finally:
+                ollama_client.GEMINI_API_KEY = old_key
+        ids = [m["id"] for m in catalog["models"]]
+        self.assertIn("gemini-4-hydrogen", ids)
+        self.assertIn("gemini-4-neon", ids)
+        self.assertIn("gemini-4-carbon", ids)
+
+        # Live API merge includes generateContent models and skips non-generateContent models
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = {
+            "models": [
+                {
+                    "name": "models/gemini-4-hydrogen",
+                    "displayName": "Gemini 4 Hydrogen",
+                    "supportedGenerationMethods": ["generateContent"],
+                },
+                {
+                    "name": "models/gemini-experimental-99",
+                    "displayName": "Gemini Experimental 99",
+                    "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+                },
+                {
+                    "name": "models/gemini-embedding-001",
+                    "displayName": "Embedding Only",
+                    "supportedGenerationMethods": ["embedContent"],
+                },
+            ]
+        }
+        with patch.object(ollama_client.requests, "get", return_value=mock_resp):
+            merged = ollama_client.list_gemini_models(api_key="live-key")
+        self.assertEqual(merged["source"], "api+catalog")
+        merged_ids = [m["id"] for m in merged["models"]]
+        self.assertIn("gemini-experimental-99", merged_ids)
+        self.assertIn("gemini-4-hydrogen", merged_ids)
+        self.assertNotIn("gemini-embedding-001", merged_ids)
+
     def test_webhook_validation_blocks_localhost_and_private_ips(self):
         self.assertEqual(
             main._validate_webhook_url("https://example.com/webhook"),

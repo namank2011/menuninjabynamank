@@ -44,7 +44,7 @@ from database import (
 )
 from validation import validate_menu, load_validation_lists
 from exporter import export_approved_menu, generate_review_report, export_pos_menu
-from ollama_client import OLLAMA_BASE_URL, TEXT_MODEL, REQUEST_TIMEOUT_SECONDS, GEMINI_MODEL, _post_to_gemini
+from ollama_client import OLLAMA_BASE_URL, TEXT_MODEL, REQUEST_TIMEOUT_SECONDS, GEMINI_MODEL, _post_to_gemini, list_gemini_models
 import requests
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -1564,6 +1564,14 @@ def get_diagnostics(admin=Depends(get_super_admin)):
     from verify_pipeline import run_diagnostics
     report = run_diagnostics(verbose=False)
     return report
+
+@app.get("/api/gemini/models")
+def get_gemini_models(
+    x_gemini_api_key: Optional[str] = Header(None, alias="X-Gemini-API-Key"),
+    user=Depends(get_current_user),
+):
+    return list_gemini_models(api_key=x_gemini_api_key)
+
 
 @app.get("/api/health")
 def get_health():
